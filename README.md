@@ -50,10 +50,10 @@ _Schéma d'architecture à ajouter._
 
 | Étape | Statut | Responsable |
 |-------|--------|-------------|
-| SSH | Validé (prod) | Lucien |
-| Iptables | Validé (prod) | Lucien |
+| SSH | Validé (prod et CI/CD) | Lucien · Ayoub |
+| Iptables | Validé (prod et CI/CD) | Lucien · Ayoub |
 | Prod | En cours (services installés, application à déployer) | Lucien |
-| Serveur CI/CD | Commencé (VM créée) | Ayoub |
+| Serveur CI/CD | En cours (SSH et pare-feu faits, outils à installer) | Ayoub |
 | Jenkins | À faire | Ayoub |
 | Sonar | À faire | Ayoub |
 | Nexus | À faire | Ayoub |
@@ -299,6 +299,7 @@ Si l'un est mal configuré, l'autre protège encore la machine.
 | `sudo apt update` (DNS Azure + HTTPS sortant) | Fonctionne | ✅ `All packages are up to date.` |
 | `ping -c 2 1.1.1.1` | Répond | ✅ 0 % de perte |
 | Connexion sortante vers `1.1.1.1:22` | Bloquée | ✅ `SORTIE 22 BLOQUEE` |
+| Redémarrage de la VM (`sudo reboot`), puis `iptables -S` | Règles rechargées automatiquement | ✅ Politiques `INPUT`, `FORWARD` et `OUTPUT` toujours en `DROP` |
 | Journaux noyau `IPT-DROP` | Paquets refusés tracés | ✅ (voir ci-dessous) |
 | Redémarrage de la VM (`sudo reboot`) | Règles rechargées automatiquement | ✅ `policy DROP`, `netfilter-persistent` et `fail2ban` actifs |
 | `nmap` depuis l'extérieur | Seul le 22 ouvert | ✅ 22 `open`, tout le reste `filtered` |
@@ -480,6 +481,85 @@ Test depuis l'extérieur : seuls les ports 22 et 80 sont ouverts ; HTTPS (pas en
 
 #### Problème rencontré
 `nginx -v` renvoyait `command not found` alors que le paquet était installé : sur Debian, nginx est dans `/usr/sbin`, qui n'est pas dans le `PATH` des utilisateurs non privilégiés. Il faut utiliser `sudo nginx -v`.
+
+### Étape 1 et 2 (CI/CD) – SSH, fail2ban et pare-feu de `truitteur-cicd`
+
+**Statut : SSH, fail2ban, mises à jour automatiques et iptables appliqués et testés sur `truitteur-cicd`.**
+
+#### Objectif
+Appliquer sur la VM CI/CD la même sécurité que sur la prod : SSH par clé uniquement, sans root, et un pare-feu iptables « tout en DROP ». Je me suis appuyé sur le kit de Lucien (`cicd/`), mais j'ai tapé les commandes à la main plutôt que de lancer le script, pour comprendre ce que fait chaque réglage.
+
+#### Point de départ
+Avant de durcir, `sshd -T` montrait une configuration par défaut : root autorisé par clé (`without-password`), `authenticationmethods any` et aucune liste blanche d'utilisateurs.
+
+![sshd -T avant le durcissement](captures/14-ssh-cicd-avant-durcissement.png)
+
+#### Une différence avec la prod : le compte `azureuser`
+Ma VM a été créée avec le compte par défaut `azureuser` (et non `ayoub`, comme le prévoyait le kit). Le kit contenait `AllowUsers ayoub` : appliqué tel quel, il m'aurait **bloqué dehors**, car `sshd -t` vérifie la syntaxe mais pas l'existence de l'utilisateur. J'ai donc mis `AllowUsers azureuser` et j'ai corrigé le fichier du dépôt.
+
+#### SSH
+Fichier : [`cicd/ssh/00-hardening.conf`](cicd/ssh/00-hardening.conf) → `/etc/ssh/sshd_config.d/00-hardening.conf`. Les réglages sont les mêmes que pour la prod (voir l'étape 1 plus haut pour le détail et la justification de chacun). Après `sudo sshd -t && sudo systemctl reload ssh`, j'ai gardé une session ouverte et testé depuis un deuxième terminal.
+
+![Fichier de configuration et rechargement](captures/15-ssh-cicd-fichier-hardening.png)
+
+| Test (depuis mon poste) | Résultat attendu | Résultat |
+|-------------------------|------------------|----------|
+| `ssh -i ... root@<IP>` | Refus | ✅ `Permission denied (publickey)` |
+| `ssh -o PubkeyAuthentication=no azureuser@<IP>` | Refus | ✅ `Permission denied (publickey)` |
+| `ssh -i ... azureuser@<IP>` (clé + passphrase) | Connexion | ✅ Connexion |
+
+![Connexion par clé](captures/16-ssh-cicd-connexion-ok.png)
+![Root et mot de passe refusés](captures/17-ssh-cicd-root-et-mot-de-passe-refuses.png)
+
+Configuration effective après durcissement (`permitrootlogin no`, `passwordauthentication no`, `allowusers azureuser`, `authenticationmethods publickey`) :
+
+![sshd -T après le durcissement](captures/18-ssh-cicd-config-effective.png)
+
+#### fail2ban et mises à jour automatiques
+- **fail2ban** (jail `sshd`, `backend = systemd`) : bannit 1 h une IP après 5 échecs en 10 min. `fail2ban-client status sshd` montre la jail active, avec le filtre `_SYSTEMD_UNIT=sshd.service + _COMM=sshd`.
+
+![Statut de la jail sshd de fail2ban](captures/25-fail2ban-cicd-statut.png)
+- **unattended-upgrades** : correctifs de sécurité installés automatiquement chaque jour (`20auto-upgrades`). Le test `--dry-run` s'exécute sans erreur.
+
+![Test des mises à jour automatiques](captures/19-cicd-mises-a-jour-auto.png)
+
+#### Pare-feu iptables
+Fichiers : [`cicd/iptables/rules.v4`](cicd/iptables/rules.v4) et [`cicd/iptables/rules.v6`](cicd/iptables/rules.v6) → `/etc/iptables/`. Les règles reprennent celles de la prod (tout en `DROP` en entrée et en sortie, journalisation des paquets refusés, services internes Azure autorisés) avec trois différences :
+
+| Différence | Pourquoi |
+|------------|----------|
+| Entrée **80 et 443** ouverts | Le futur nginx exposera Jenkins, SonarQube et Nexus. Leurs ports internes (8080, 9000, 8081) ne seront **pas** ouverts : nginx les joindra par la boucle locale |
+| Sortie **TCP 22 vers l'IP de la prod uniquement** | La CI/CD doit livrer l'application sur la prod ; tout autre SSH sortant reste bloqué |
+| Sortie 80/443 conservée | `apt`, Maven Central, GitHub (clones en HTTPS), plugins Jenkins et Sonar |
+
+Le fichier du dépôt contient `__PROD_IP__` à la place de l'IP de la prod : `setup-cicd.sh` le remplace (`sudo PROD_IP=<IP> bash setup-cicd.sh`). Sur la VM, j'ai écrit l'IP directement.
+
+**Pare-feu à états :** les règles `conntrack` n'ouvrent que le début des conversations (`NEW`) vers les ports voulus, laissent passer leurs réponses (`ESTABLISHED,RELATED`) et rejettent les paquets incohérents (`INVALID`). IPv6 n'étant pas utilisé, `rules.v6` bloque tout sauf la boucle locale, pour qu'il ne serve pas de contournement.
+
+**Méthode :** vérification de la syntaxe (`iptables-restore --test`), puis `iptables-apply -t 120` : les règles sont annulées automatiquement si on ne confirme pas, depuis une **nouvelle** connexion SSH, que l'accès fonctionne. Les règles sont rechargées au démarrage par `netfilter-persistent`.
+
+![Règles et application avec iptables-apply](captures/20-iptables-cicd-regles-et-application.png)
+
+| Test | Résultat attendu | Résultat |
+|------|------------------|----------|
+| `iptables -S` | Politiques `DROP` | ✅ `INPUT`, `FORWARD` et `OUTPUT` en `DROP` |
+| `sudo apt update` | Fonctionne (DNS Azure + HTTPS sortant) | ✅ `All packages are up to date.` |
+| Connexion sortante vers `1.1.1.1:22` | Bloquée | ✅ `SORTIE 22 BLOQUEE` |
+
+![Politiques DROP](captures/23-iptables-cicd-politiques-drop.png)
+![apt update avec le pare-feu actif](captures/21-iptables-cicd-apt-update.png)
+![SSH sortant vers une autre IP bloqué](captures/22-iptables-cicd-sortie-ssh-bloquee.png)
+![Règles toujours actives après le redémarrage](captures/24-iptables-cicd-apres-redemarrage.png)
+
+#### Problèmes rencontrés
+- `E: Unable to locate package fail2ban` : j'avais oublié `apt update`, la liste des paquets était vide.
+- Deux commandes collées sur la même ligne (`...fail2bansudo systemctl...`) : le terminal avait fusionné la fin d'une ligne avec le début de la suivante. Il faut coller les commandes une par une.
+- Le kit prévoyait `AllowUsers ayoub` alors que mon compte est `azureuser` (voir plus haut).
+
+#### À compléter plus tard
+- Lucien doit autoriser l'IP de la CI/CD dans le NSG de la prod et ajouter un compte de déploiement dans son `AllowUsers`.
+- La VM est en Spot et désallouée entre les séances : si son IP publique change, ou celle de la prod, il faut mettre à jour la règle de sortie vers la prod.
+- Installer ensuite Java 17, Maven, git, puis Jenkins, SonarQube, Nexus et nginx.
 
 ## Sources
 
