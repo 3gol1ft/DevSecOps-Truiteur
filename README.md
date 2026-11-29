@@ -299,7 +299,6 @@ Si l'un est mal configuré, l'autre protège encore la machine.
 | `sudo apt update` (DNS Azure + HTTPS sortant) | Fonctionne | ✅ `All packages are up to date.` |
 | `ping -c 2 1.1.1.1` | Répond | ✅ 0 % de perte |
 | Connexion sortante vers `1.1.1.1:22` | Bloquée | ✅ `SORTIE 22 BLOQUEE` |
-| Redémarrage de la VM (`sudo reboot`), puis `iptables -S` | Règles rechargées automatiquement | ✅ Politiques `INPUT`, `FORWARD` et `OUTPUT` toujours en `DROP` |
 | Journaux noyau `IPT-DROP` | Paquets refusés tracés | ✅ (voir ci-dessous) |
 | Redémarrage de la VM (`sudo reboot`) | Règles rechargées automatiquement | ✅ `policy DROP`, `netfilter-persistent` et `fail2ban` actifs |
 | `nmap` depuis l'extérieur | Seul le 22 ouvert | ✅ 22 `open`, tout le reste `filtered` |
