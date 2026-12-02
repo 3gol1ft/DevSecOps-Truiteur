@@ -200,6 +200,28 @@ Sur Debian 12, les journaux d'authentification ne sont plus dans `/var/log/auth.
 2. Une **session SSH gardée ouverte** pendant les tests, pour ne pas perdre l'accès en cas d'erreur ;
 3. Raccourci côté poste client dans `~/.ssh/config` (`Host prod`) : la connexion se fait avec `ssh prod`.
 
+#### Ajout d'un second poste d'administration (une clé par poste)
+Pour administrer la prod depuis un autre ordinateur (Fedora), nous n'avons **pas copié la clé privée** existante : une nouvelle paire de clés a été générée sur ce poste (`ssh-keygen -t ed25519 -C "lucien-fedora"`, avec passphrase), et seule la **clé publique** a été ajoutée à la VM.
+
+Comme la VM n'accepte que les clés déjà enregistrées, l'ajout s'est fait **sans SSH**, depuis le portail Azure : *VM → Opérations → Exécuter une commande → RunShellScript*. Cette fonction passe par l'agent Azure (d'où l'importance de l'avoir autorisé dans iptables, voir étape 2) :
+```bash
+echo 'ssh-ed25519 AAAA... lucien-fedora' >> /home/lucien/.ssh/authorized_keys
+```
+
+![Ajout de la clé via « Exécuter une commande »](captures/26-azure-run-command-ajout-cle-fedora.png)
+
+Vérification depuis le nouveau poste : `ssh prod` fonctionne, et le fichier `authorized_keys` contient bien les deux clés :
+```
+lucien@truitteur-prod:~$ awk '{print NR": "$1" ... "$NF}' ~/.ssh/authorized_keys
+1: ssh-ed25519 ... lucien-truitteur
+2: ssh-ed25519 ... lucien-fedora
+```
+
+Pourquoi une clé par poste :
+- une clé privée ne quitte jamais la machine où elle a été créée (pas de copie par clé USB, mail ou cloud) ;
+- si un poste est perdu ou compromis, on supprime **uniquement sa ligne** dans `authorized_keys`, sans toucher aux autres accès ;
+- le commentaire de chaque clé (`lucien-truitteur`, `lucien-fedora`) indique à quel poste elle appartient.
+
 #### Tests de validation
 | Test (depuis le poste client) | Résultat attendu | Résultat |
 |-------------------------------|------------------|----------|
