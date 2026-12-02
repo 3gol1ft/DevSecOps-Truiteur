@@ -1,12 +1,12 @@
 # /etc/nginx/sites-available/truitteur  (lien dans sites-enabled/)
+# Version finale après certbot (les lignes "managed by Certbot" ont été ajoutées par certbot --nginx)
 upstream truitteur_app {
     server 127.0.0.1:8080;   # l'application Spring Boot, jamais exposée directement
     keepalive 16;
 }
 
 server {
-    listen 80 default_server;
-    server_name _;
+    server_name truitteur.francecentral.cloudapp.azure.com;
 
     client_max_body_size 5m;
 
@@ -33,4 +33,22 @@ server {
 
     access_log /var/log/nginx/truitteur.access.log;
     error_log  /var/log/nginx/truitteur.error.log;
+
+    listen 443 ssl; # managed by Certbot
+    # HSTS : le navigateur n'utilisera plus que HTTPS pendant 1 an
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    ssl_certificate /etc/letsencrypt/live/truitteur.francecentral.cloudapp.azure.com/fullchain.pem; # managed by Certbot
+    ssl_certificate_key /etc/letsencrypt/live/truitteur.francecentral.cloudapp.azure.com/privkey.pem; # managed by Certbot
+    include /etc/letsencrypt/options-ssl-nginx.conf; # managed by Certbot
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem; # managed by Certbot
+}
+
+server {
+    if ($host = truitteur.francecentral.cloudapp.azure.com) {
+        return 301 https://$host$request_uri;
+    } # managed by Certbot
+
+    listen 80 default_server;
+    server_name truitteur.francecentral.cloudapp.azure.com;
+    return 404; # managed by Certbot
 }

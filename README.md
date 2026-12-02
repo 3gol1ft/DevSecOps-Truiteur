@@ -298,7 +298,7 @@ Le piège des VM cloud : un pare-feu « tout en DROP » écrit pour un serveur p
 
 #### Défense en profondeur
 Deux pare-feu se superposent :
-1. le **NSG Azure** (Network Security Group), devant la VM : seuls les ports 22 et 80 y sont ouverts (80 ajouté à l'étape 3) ;
+1. le **NSG Azure** (Network Security Group), devant la VM : seuls les ports 22, 80 et 443 y sont ouverts (80 ajouté à l'étape 3, 443 à l'étape 4) ;
 2. **iptables** sur la VM, qui filtre aussi les flux sortants (le NSG ne s'en occupe pas par défaut).
 
 Si l'un est mal configuré, l'autre protège encore la machine.
@@ -392,7 +392,7 @@ nov. 26 12:30:23 truitteur-prod kernel: IPT-DROP-OUT: IN= OUT=eth0 SRC=10.0.0.4 
 
 #### À compléter plus tard
 - Étape livraison : autoriser la VM CI/CD (son IP uniquement) à se connecter au compte de déploiement ;
-- Étape HTTPS : ouvrir 443 dans le NSG Azure (le 80 a été ouvert à l'étape 3) ;
+- ~~Étape HTTPS : ouvrir 443 dans le NSG Azure~~ fait à l'étape 4 ;
 - PostgreSQL n'écoutera que sur `127.0.0.1` : le port 5432 n'est **pas** ouvert dans iptables.
 
 #### Problème rencontré
@@ -502,6 +502,82 @@ Test depuis l'extérieur : seuls les ports 22 et 80 sont ouverts ; HTTPS (pas en
 
 #### Problème rencontré
 `nginx -v` renvoyait `command not found` alors que le paquet était installé : sur Debian, nginx est dans `/usr/sbin`, qui n'est pas dans le `PATH` des utilisateurs non privilégiés. Il faut utiliser `sudo nginx -v`.
+
+### Étape 4 – HTTPS (serveur de production)
+
+**Statut : validé, note A+ sur SSL Labs.**
+
+#### Objectif
+Chiffrer les échanges entre les utilisateurs et Truitteur : sans HTTPS, les mots de passe et les cookies de session circulent en clair et peuvent être interceptés (OWASP A02 – défaillances cryptographiques). Ce n'est pas demandé explicitement par le sujet, mais c'est indispensable pour une application web en production.
+
+#### Nom de domaine
+Un certificat est délivré pour un **nom**, pas pour une IP. Nous avons utilisé l'étiquette DNS gratuite d'Azure : **`truitteur.francecentral.cloudapp.azure.com`**, configurée sur l'IP publique de la VM (*VM → Vue d'ensemble → Nom DNS*). L'IP est en attribution **statique** : elle ne change pas au redémarrage.
+
+![Étiquette DNS Azure et IP statique](captures/27-azure-nom-dns-ip-statique.png)
+
+Nous avons écarté les domaines personnels d'un membre du groupe : ils pointent vers un site familial qui n'a rien à voir avec le projet. Les noms de certificats étant publiés dans des registres publics (*Certificate Transparency*), un sous-domaine aurait rendu ce site facile à retrouver.
+
+#### Mise en place
+1. **NSG Azure** : ajout de la règle `Allow-HTTPS` (TCP 443, priorité 1020). iptables autorisait déjà le 443 depuis l'étape 2.
+
+![NSG avant l'ajout de la règle HTTPS](captures/28-nsg-avant-https.png)
+![NSG avec la règle Allow-HTTPS](captures/29-nsg-allow-https.png)
+
+2. **nginx** : `server_name _` remplacé par le nom du site, pour que certbot trouve le bon bloc `server` ;
+3. **Certificat Let's Encrypt** avec certbot :
+```bash
+sudo apt install -y certbot python3-certbot-nginx
+sudo certbot --nginx -d truitteur.francecentral.cloudapp.azure.com --redirect --agree-tos -m <mail> --no-eff-email
+```
+Let's Encrypt vérifie que nous contrôlons le nom (défi *HTTP-01* sur le port 80, déjà ouvert). certbot ajoute ensuite à nginx l'écoute sur le 443, le certificat et une redirection HTTP → HTTPS (`301`). Notre pare-feu autorisait déjà le 443 en sortie, nécessaire pour joindre Let's Encrypt.
+
+4. **HSTS** (`Strict-Transport-Security: max-age=31536000`) : pendant 1 an, le navigateur refuse de se connecter au site autrement qu'en HTTPS, ce qui empêche les attaques par rétrogradation vers HTTP (*SSL stripping*).
+
+#### Renouvellement automatique
+Les certificats Let's Encrypt expirent au bout de **90 jours**. Le paquet certbot installe un minuteur systemd (`certbot.timer`) qui les renouvelle automatiquement avant l'échéance.
+
+#### Fichiers
+- [`prod/nginx/truitteur`](prod/nginx/truitteur) : configuration finale (après certbot), sur la VM dans `/etc/nginx/sites-available/truitteur`
+- [`prod/nginx/truitteur-http.template`](prod/nginx/truitteur-http.template) : configuration initiale en HTTP, utilisée par le script avant certbot
+- [`prod/setup-prod.sh`](prod/setup-prod.sh) : étape HTTPS ajoutée (`DOMAIN=<nom> sudo bash setup-prod.sh`)
+- La clé privée du certificat reste sur la VM (`/etc/letsencrypt/`) et n'est **pas** versionnée.
+
+#### Tests de validation
+| Test | Résultat attendu | Résultat |
+|------|------------------|----------|
+| `curl -sI http://truitteur...` | Redirection vers HTTPS | ✅ `301 Moved Permanently` |
+| `curl -sI https://truitteur...` | Certificat accepté, HSTS présent | ✅ `Strict-Transport-Security: max-age=31536000` (502 normal : application pas encore déployée) |
+| `sudo certbot renew --dry-run` | Renouvellement simulé réussi | ✅ `all simulated renewals succeeded` |
+| `systemctl list-timers \| grep certbot` | Minuteur programmé | ✅ `certbot.timer` actif |
+| SSL Labs (Qualys) | Bonne note | ✅ **A+** : TLS 1.3, HSTS longue durée, politique CAA |
+
+![Note A+ sur SSL Labs](captures/30-ssllabs-a-plus.png)
+
+<details>
+<summary>Sorties des tests</summary>
+
+```
+$ curl -sI http://truitteur.francecentral.cloudapp.azure.com | head -3
+HTTP/1.1 301 Moved Permanently
+Server: nginx
+
+$ curl -sI https://truitteur.francecentral.cloudapp.azure.com | grep -iE 'HTTP/|strict'
+HTTP/1.1 502 Bad Gateway
+Referrer-Policy: strict-origin-when-cross-origin
+Strict-Transport-Security: max-age=31536000
+
+lucien@truitteur-prod:~$ sudo certbot renew --dry-run 2>&1 | tail -3
+Congratulations, all simulated renewals succeeded:
+  /etc/letsencrypt/live/truitteur.francecentral.cloudapp.azure.com/fullchain.pem (success)
+
+lucien@truitteur-prod:~$ systemctl list-timers | grep certbot
+Thu 2026-12-03 09:42:11 UTC 17h left      -      -      certbot.timer      certbot.service
+```
+</details>
+
+#### Remarques
+- SSL Labs signale l'absence d'échange de clés **post-quantique** (PQC). La version d'OpenSSL de Debian 12 ne propose pas encore ces algorithmes : c'est une piste d'amélioration, sans impact sur la note.
+- Une requête HTTP qui n'utilise pas le nom du site (par exemple directement l'IP) reçoit maintenant une **404** : seul le nom officiel est servi.
 
 ### Étape 1 et 2 (CI/CD) – SSH, fail2ban et pare-feu de `truitteur-cicd`
 
