@@ -53,8 +53,8 @@ _Schéma d'architecture à ajouter._
 | SSH | Validé (prod et CI/CD) | Lucien · Ayoub |
 | Iptables | Validé (prod et CI/CD) | Lucien · Ayoub |
 | Prod | En cours (services installés, application à déployer) | Lucien |
-| Serveur CI/CD | En cours (SSH et pare-feu faits, outils à installer) | Ayoub |
-| Jenkins | À faire | Ayoub |
+| Serveur CI/CD | En cours (SSH, pare-feu, Java, Jenkins et nginx/HTTPS faits ; Sonar et Nexus à installer) | Ayoub |
+| Jenkins | En cours (installé et accessible en HTTPS ; plugins et pipeline à configurer) | Ayoub |
 | Sonar | À faire | Ayoub |
 | Nexus | À faire | Ayoub |
 | Pipeline | À faire | Ayoub |
@@ -656,7 +656,192 @@ Le fichier du dépôt contient `__PROD_IP__` à la place de l'IP de la prod : `s
 #### À compléter plus tard
 - Lucien doit autoriser l'IP de la CI/CD dans le NSG de la prod et ajouter un compte de déploiement dans son `AllowUsers`.
 - La VM est en Spot et désallouée entre les séances : si son IP publique change, ou celle de la prod, il faut mettre à jour la règle de sortie vers la prod.
-- Installer ensuite Java 17, Maven, git, puis Jenkins, SonarQube, Nexus et nginx.
+- ~~Installer ensuite Java 17, Maven, git, puis Jenkins et nginx~~ : fait aux étapes 3 et 4 (CI/CD) ci-dessous ; restent SonarQube et Nexus.
+
+### Étapes 3 et 4 (CI/CD) – Java, Jenkins, nginx et HTTPS sur `truitteur-cicd`
+
+**Où j'en suis : Jenkins 2.580.3 est installé, accessible en HTTPS derrière nginx, et mon compte administrateur est créé. Il reste SonarQube et Nexus à installer.**
+
+#### Ce que je voulais faire
+Sur la VM CI/CD, je devais installer ce qu'il faut pour compiler Truitteur (JDK 17, Maven, git), puis Jenkins. Je voulais aussi qu'on puisse l'ouvrir dans un navigateur **sans exposer son port directement**. Jenkins n'écoute qu'en local, et c'est nginx (en HTTPS) qui reçoit les visiteurs.
+
+```
+Navigateur ──► NSG Azure ──► iptables ──► nginx :443 (HTTPS) ──► Jenkins 127.0.0.1:8080
+```
+
+#### Java 17, Maven et git
+```bash
+sudo apt update
+sudo apt install -y openjdk-17-jdk-headless maven git
+```
+J'ai obtenu OpenJDK **17.0.21.1** (`java` et `javac`), Maven **3.8.7** et git **2.39.5**.
+
+Ici j'installe un **JDK** (qui contient le compilateur `javac`), alors que la prod n'a qu'un **JRE**. C'est logique : on fabrique le `.jar` sur la CI/CD, puis on le fait tourner sur la prod. Maven télécharge les dépendances du `pom.xml`, compile, lance les tests et crée le `.jar` avec `mvn package`.
+
+*(Ma première installation a échoué avec `404 Not Found` sur `libcups2`. Le miroir Debian avait remplacé ce paquet par une version plus récente. Un `apt update` a réglé le problème.)*
+
+#### Pourquoi un deuxième Java (21) ?
+Jenkins est lui-même écrit en Java, et sa doc dit qu'il faut **Java 21 ou plus** [6]. Au premier démarrage avec Java 17, il a refusé de se lancer (voir « Les problèmes que j'ai eus »).
+
+Le sujet impose Java 17 pour **compiler Truitteur**, donc ça ne change pas. J'ai laissé les deux versions cohabiter :
+
+| Java | À quoi il sert | Où |
+|------|----------------|----|
+| 17 (OpenJDK, Debian) | Compiler et tester Truitteur avec Maven | Java **par défaut** du système |
+| 21 (Temurin) | Faire tourner Jenkins | Seulement pour le service Jenkins |
+
+Debian 12 n'a pas Java 21 dans ses dépôts. J'ai donc ajouté le dépôt officiel d'Adoptium (Temurin) [7] et installé seulement le **JRE** (`temurin-21-jre`, 21.0.13.1), parce que Jenkins n'a pas besoin du compilateur.
+
+Cette installation a fait passer `java` en 21 par défaut. Je l'ai remis en 17 avec `sudo update-alternatives --config java` (mode manuel).
+
+![update-alternatives : Java 17 remis par défaut](captures/32-java-update-alternatives.png)
+![java -version : 17.0.21.1](captures/33-java-version-17.png)
+![Paquet temurin-21-jre disponible via le dépôt Adoptium](captures/34-temurin21-depot-adoptium.png)
+
+#### Les dépôts externes : une clé pour chaque dépôt
+Adoptium et Jenkins ne sont pas dans les dépôts Debian. Ajouter un dépôt externe, c'est faire confiance à son éditeur, puisque ses paquets s'installent en root. J'ai donc donné à chaque dépôt **sa propre clé** (`signed-by=`), rangée dans `/etc/apt/keyrings/`.
+
+Je n'ai pas mis les clés dans `trusted.gpg.d`, parce qu'une clé placée là serait acceptée pour tous les dépôts.
+
+```bash
+# Adoptium (Java 21)
+wget -qO - https://packages.adoptium.net/artifactory/api/gpg/key/public | gpg --dearmor | sudo tee /etc/apt/keyrings/adoptium.gpg > /dev/null
+echo "deb [signed-by=/etc/apt/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb bookworm main" | sudo tee /etc/apt/sources.list.d/adoptium.list
+
+# Jenkins (version LTS)
+sudo wget -O /etc/apt/keyrings/jenkins-keyring.asc https://pkg.jenkins.io/debian-stable/jenkins.io-2026.key
+echo "deb [signed-by=/etc/apt/keyrings/jenkins-keyring.asc] https://pkg.jenkins.io/debian-stable binary/" | sudo tee /etc/apt/sources.list.d/jenkins.list > /dev/null
+```
+
+![Clé du dépôt Jenkins téléchargée](captures/35-jenkins-cle-depot.png)
+![Dépôt Jenkins ajouté, apt update lit Adoptium et Jenkins sans erreur de signature](captures/36-jenkins-depot-source.png)
+![Jenkins 2.580.3 disponible](captures/37-jenkins-apt-policy.png)
+
+#### Installation de Jenkins (et mon premier échec)
+```bash
+sudo apt install -y jenkins
+```
+L'installation se termine, mais le service ne démarre pas (`Could not execute systemctl`, puis `failed`). J'ai regardé le journal et la cause était claire : *« Running with Java 17 ... which is older than the minimum required version (Java 21). Supported Java versions are: [21, 25] »*.
+
+![Installation de Jenkins](captures/38-jenkins-installation.png)
+![Échec au démarrage : Java 17 trop ancien](captures/39-jenkins-echec-java17.png)
+
+**Comment j'ai corrigé : une surcharge systemd.** Je n'ai pas modifié le fichier du paquet, car il serait écrasé à la prochaine mise à jour. J'ai créé un fichier dans `/etc/systemd/system/jenkins.service.d/` qui dit à Jenkins quel Java utiliser, lui seul (`JAVA_HOME`). Ensuite j'ai rechargé systemd et levé le blocage « trop d'échecs » :
+```bash
+sudo systemctl daemon-reload
+sudo systemctl reset-failed jenkins
+sudo systemctl start jenkins
+```
+Maintenant Jenkins tourne avec `/usr/lib/jvm/temurin-21-jre-amd64/bin/java`, et le reste du système reste en Java 17.
+
+![Surcharge systemd et démarrage réussi avec Java 21](captures/40-jenkins-override-et-demarrage.png)
+![Jenkins répond en local sur le port 8080](captures/41-jenkins-reponse-locale.png)
+
+#### Un nom de domaine pour la CI/CD
+Comme pour la prod, un certificat HTTPS s'obtient pour un **nom**, pas pour une IP. J'ai utilisé l'étiquette DNS gratuite d'Azure sur l'IP publique de la VM, en attribution **statique** pour que l'IP ne change pas : `truitteur-cicd.francecentral.cloudapp.azure.com`. Le nom est bien résolu (`nslookup`). L'IP est masquée sur les captures.
+
+![Étiquette DNS et IP statique (IP masquée)](captures/31-azure-cicd-nom-dns-ip-statique.png)
+
+#### nginx : un reverse proxy devant Jenkins
+Un reverse proxy, c'est un serveur placé devant l'application. Les visiteurs parlent à nginx, et c'est lui qui transmet à Jenkins.
+
+```bash
+sudo apt install -y nginx
+echo 'server_tokens off;' | sudo tee /etc/nginx/conf.d/00-securite.conf   # cache la version de nginx
+```
+La config du site est dans [`cicd/nginx/jenkins`](cicd/nginx/jenkins) (copiée dans `/etc/nginx/sites-available/jenkins`). Elle envoie tout vers `127.0.0.1:8080`. Elle transmet aussi à Jenkins l'adresse du visiteur et le protocole d'origine (`X-Forwarded-*`), dont il a besoin pour fabriquer ses liens.
+
+On active le site avec un lien dans `sites-enabled/`, et on retire la page par défaut :
+```bash
+sudo ln -s /etc/nginx/sites-available/jenkins /etc/nginx/sites-enabled/jenkins
+sudo rm /etc/nginx/sites-enabled/default      # supprime le lien, pas le fichier
+sudo nginx -t && sudo systemctl reload nginx  # je teste avant de recharger
+```
+
+![nginx installé et actif](captures/43-nginx-installation.png)
+![Page d'accueil nginx, vue depuis Internet](captures/44-nginx-page-accueil.png)
+![server_tokens off, test et rechargement](captures/45-nginx-server-tokens.png)
+![Création du site Jenkins](captures/46-nginx-site-jenkins-creation.png)
+![Activation du site](captures/47-nginx-activation-site.png)
+![nginx transmet à Jenkins : 403 attendu (Jenkins pas encore débloqué)](captures/48-nginx-rechargement-403.png)
+
+Au début, le `403 Forbidden` m'a surpris. En fait il est **normal** : il prouve que la requête a traversé nginx et atteint Jenkins, qui refuse tout tant que l'administrateur n'est pas créé. Si Jenkins avait été injoignable, j'aurais eu un `502`.
+
+#### Pare-feu Azure (NSG) : deux règles
+| Règle | Port | Source | Pourquoi |
+|-------|------|--------|----------|
+| `Allow-HTTP` (priorité 1010) | 80 | Tout Internet | Let's Encrypt vérifie le nom en se connectant au port 80. Ses serveurs n'ont pas d'IP fixe, et le renouvellement automatique (tous les 60 jours environ) en a aussi besoin. Ce port ne sert qu'à rediriger vers HTTPS ou à répondre `404`. |
+| `Allow-HTTPS-admin` (priorité 1020) | 443 | **Mon IP uniquement** | Jenkins est un outil d'administration qui peut exécuter du code sur le serveur, donc il ne doit pas être visible de tout Internet. J'ajouterai les IP de l'équipe quand il le faudra. |
+
+Côté VM, iptables autorisait déjà les ports 80 et 443 depuis l'étape 2 (`-p tcp -m multiport --dports 80,443`).
+
+![Règle Allow-HTTP](captures/42-nsg-regle-http.png)
+![Règle Allow-HTTPS-admin (IP masquée)](captures/50-nsg-regle-https.png)
+
+#### Certificat HTTPS (Let's Encrypt)
+```bash
+sudo apt install -y certbot python3-certbot-nginx
+sudo certbot --nginx -d truitteur-cicd.francecentral.cloudapp.azure.com --redirect --agree-tos --no-eff-email
+```
+certbot a modifié nginx tout seul : écoute sur le 443 avec le certificat, et redirection HTTP → HTTPS (`301`). Les autres noms reçoivent une `404`.
+
+Le certificat expire le 06/03/2027, et un minuteur systemd (`certbot.timer`) le renouvelle automatiquement.
+
+J'ai enregistré le compte Let's Encrypt **sans e-mail**. J'ai appris que Let's Encrypt n'envoie plus d'alertes d'expiration [8]. Il faut donc surveiller le renouvellement nous-mêmes, avec `certbot renew --dry-run` et `systemctl list-timers`.
+
+![Minuteur certbot et renouvellement simulé réussi](captures/49-certbot-renouvellement.png)
+
+#### Assistant de démarrage de Jenkins
+Le mot de passe de déblocage se lit sur la VM (`/var/lib/jenkins/secrets/initialAdminPassword`). Il ne sert qu'une fois et ne doit jamais être publié. Ensuite j'ai :
+- installé les **plugins suggérés** (Pipeline, git, etc.) ;
+- créé mon compte administrateur personnel, avec un mot de passe unique ;
+- vérifié que l'URL de Jenkins commence bien par `https://`.
+
+![Page « Débloquer Jenkins » en HTTPS](captures/51-jenkins-debloquer.png)
+![Choix des plugins](captures/52-jenkins-plugins.png)
+![URL de Jenkins en https](captures/53-jenkins-url.png)
+![Tableau de bord de Jenkins](captures/54-jenkins-tableau-de-bord.png)
+
+#### Jenkins n'écoute plus qu'en local
+Au début, Jenkins écoutait sur toutes les interfaces (`*:8080`). Le NSG et iptables bloquaient déjà ce port, mais j'ai voulu ajouter une protection de plus (défense en profondeur). J'ai mis `JENKINS_LISTEN_ADDRESS=127.0.0.1` dans la surcharge systemd. Maintenant seul nginx, sur la même VM, peut joindre Jenkins.
+
+![Avant : *:8080](captures/55-jenkins-ecoute-avant.png)
+![Surcharge systemd finale](captures/56-jenkins-override-listen.png)
+![Après : 127.0.0.1:8080 uniquement](captures/57-jenkins-ecoute-apres.png)
+
+#### Fichiers du dépôt
+- [`cicd/jenkins/override.conf`](cicd/jenkins/override.conf) → `/etc/systemd/system/jenkins.service.d/override.conf` (Java 21 et écoute locale)
+- [`cicd/nginx/jenkins`](cicd/nginx/jenkins) → `/etc/nginx/sites-available/jenkins` (version finale, après certbot)
+- [`cicd/nginx/00-securite.conf`](cicd/nginx/00-securite.conf) → `/etc/nginx/conf.d/00-securite.conf`
+- Le certificat et sa clé privée restent sur la VM (`/etc/letsencrypt/`) et ne sont **pas** mis sur GitHub.
+
+![Configuration nginx finale](captures/58-nginx-config-finale.png)
+
+#### Mes tests
+| Test | Ce que j'attends | Résultat |
+|------|------------------|----------|
+| `java -version` après Java 21 | 17 (Java par défaut inchangé) | ✅ `17.0.21.1` (après `update-alternatives`) |
+| `systemctl status jenkins` | Actif, avec Java 21 | ✅ `active (running)`, `temurin-21-jre-amd64` |
+| `curl -sI http://localhost:8080/login` | Jenkins répond en local | ✅ `200 OK` |
+| `curl -sI http://localhost` | nginx répond, sans sa version | ✅ `Server: nginx` |
+| `curl -sI http://localhost -H "Host: <nom>"` | Transmis à Jenkins, refusé avant le déblocage | ✅ `403 Forbidden` |
+| `sudo certbot renew --dry-run` | Renouvellement simulé réussi | ✅ `all simulated renewals succeeded` |
+| `systemctl list-timers \| grep certbot` | Minuteur programmé | ✅ `certbot.timer` |
+| `ss -tlnp \| grep 8080` | Jenkins seulement en local | ✅ `127.0.0.1:8080` (avant : `*:8080`) |
+| Navigateur → `https://truitteur-cicd...` | Cadenas, page de déblocage puis tableau de bord | ✅ |
+
+#### Les problèmes que j'ai eus
+- **`404 Not Found` sur `libcups2`** pendant `apt install` : ma liste de paquets était périmée. `apt update` l'a réglé.
+- **Jenkins ne démarre pas avec Java 17** : il exige Java 21 [6]. J'ai installé Temurin 21 à côté et ajouté une surcharge systemd (voir plus haut).
+- **Le site ne répondait pas depuis Internet** (`Connection timed out` sur le port 80), alors que nginx répondait en local. J'ai comparé les compteurs d'iptables avant et après mon test (`iptables -L INPUT -n -v`) : ils n'avaient pas bougé, donc rien n'arrivait à la VM. Le problème venait du NSG, où je n'avais pas encore créé la règle `Allow-HTTP`. Une fois ajoutée, la page nginx s'est affichée. Ce que j'en retiens : iptables et le NSG doivent **tous les deux** laisser passer.
+- **Certificat à refaire** : certbot avait modifié le fichier nginx de Jenkins. J'ai supprimé le certificat, remis le fichier d'origine et refait la demande pour avoir une installation propre.
+
+#### Ce qu'il me reste à faire
+- Ajouter les IP de Lucas, Lucien et Steven à la règle `Allow-HTTPS-admin` quand ils auront besoin de Jenkins (pour l'instant il n'y a que la mienne).
+- Ajouter l'en-tête HSTS à nginx, comme sur la prod, puis tester avec SSL Labs.
+- Lire l'avertissement de Jenkins dans « Administrer Jenkins » (la pastille rouge) et décider où tournent les builds (le nœud intégré a 2 exécuteurs).
+- Installer SonarQube et Nexus 3 derrière le même nginx, puis écrire le `Jenkinsfile` dans `pipeline/`.
+- Mettre toutes ces commandes dans un script de réinstallation de la CI/CD, comme `cicd/setup-cicd.sh` pour la sécurité de base.
 
 ## Sources
 
@@ -669,3 +854,9 @@ Le fichier du dépôt contient `__PROD_IP__` à la place de l'IP de la prod : `s
 [4] Oracle, « Managing Account Upgrades and Payment Method », *Oracle Cloud Infrastructure Documentation*. [En ligne]. Disponible : https://docs.oracle.com/iaas/Content/Billing/Tasks/changingpaymentmethod.htm
 
 [5] AzureSpeed, « Azure VM pricing in France Central ». [En ligne]. Disponible : https://www.azurespeed.com/AzureVmPricing/Regions/francecentral
+
+[6] Jenkins, « Installing Jenkins : Linux ». [En ligne]. Disponible : https://www.jenkins.io/doc/book/installing/linux/
+
+[7] Eclipse Adoptium, « Installing Eclipse Temurin on Linux ». [En ligne]. Disponible : https://adoptium.net/installation/linux/
+
+[8] Let's Encrypt, « Expiration Notification Service Has Ended », 2025. [En ligne]. Disponible : https://letsencrypt.org/2025/06/26/expiration-notification-service-has-ended.html
