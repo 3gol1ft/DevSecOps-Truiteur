@@ -53,9 +53,9 @@ _Schéma d'architecture à ajouter._
 | SSH | Validé (prod et CI/CD) | Lucien · Ayoub |
 | Iptables | Validé (prod et CI/CD) | Lucien · Ayoub |
 | Prod | En cours (services installés, application à déployer) | Lucien |
-| Serveur CI/CD | En cours (SSH, pare-feu, Java, Jenkins et nginx/HTTPS faits ; Sonar et Nexus à installer) | Ayoub |
+| Serveur CI/CD | En cours (SSH, pare-feu, Java, Jenkins, nginx/HTTPS et SonarQube faits ; Nexus à installer) | Ayoub |
 | Jenkins | En cours (installé et accessible en HTTPS ; plugins et pipeline à configurer) | Ayoub |
-| Sonar | À faire | Ayoub |
+| Sonar | En cours (installé et accessible en HTTPS sous /sonar, mot de passe admin changé ; projet et lien avec Jenkins à faire) | Ayoub |
 | Nexus | À faire | Ayoub |
 | Pipeline | À faire | Ayoub |
 | Analyse | À faire | Steven / Lucas |
@@ -840,8 +840,127 @@ Au début, Jenkins écoutait sur toutes les interfaces (`*:8080`). Le NSG et ipt
 - Ajouter les IP de Lucas, Lucien et Steven à la règle `Allow-HTTPS-admin` quand ils auront besoin de Jenkins (pour l'instant il n'y a que la mienne).
 - Ajouter l'en-tête HSTS à nginx, comme sur la prod, puis tester avec SSL Labs.
 - Lire l'avertissement de Jenkins dans « Administrer Jenkins » (la pastille rouge) et décider où tournent les builds (le nœud intégré a 2 exécuteurs).
-- Installer SonarQube et Nexus 3 derrière le même nginx, puis écrire le `Jenkinsfile` dans `pipeline/`.
+- SonarQube est installé (étape 5) ; installer Nexus 3 derrière le même nginx, puis écrire le `Jenkinsfile` dans `pipeline/`.
 - Mettre toutes ces commandes dans un script de réinstallation de la CI/CD, comme `cicd/setup-cicd.sh` pour la sécurité de base.
+
+### Étape 5 (CI/CD) – Durcissement de Jenkins et installation de SonarQube
+
+#### Ce que je voulais faire
+Reprendre la CI/CD après la pause : vérifier que tout redémarre bien, durcir un peu Jenkins, puis installer **SonarQube** (l'outil qui analyse le code pour y trouver des bugs et des failles) derrière le même nginx en HTTPS.
+
+#### Vérifications et petites corrections
+- Après le redémarrage de la VM, `systemctl is-active jenkins nginx fail2ban` répond trois fois `active`.
+- Ma connexion SSH se figeait après quelques minutes sans rien taper : c'est le délai d'inactivité de l'IP publique Azure (4 minutes). J'ai ajouté `ServerAliveInterval 30` dans mon `~/.ssh/config` côté PC pour que le client envoie un signal régulier.
+- Dans Jenkins (Administrer Jenkins → Security), « Allow anonymous read access » était coché : n'importe qui pouvait lire l'interface sans compte. Je l'ai décoché. Les autres avertissements (builds sur le nœud intégré, Java 21 en fin de support en septembre 2027, CSP) sont notés pour plus tard.
+
+![Services actifs après le redémarrage](captures/59-jenkins-services-actifs-apres-redemarrage.png)
+![Avertissements de Jenkins](captures/60-jenkins-avertissements.png)
+![Accès anonyme : avant](captures/61-jenkins-acces-anonyme-avant.png)
+![Accès anonyme : après](captures/62-jenkins-acces-anonyme-apres.png)
+
+#### Pourquoi SonarQube ?
+Dans une chaîne DevSecOps, SonarQube sert de « porte de qualité » : à chaque build, il analyse le code et signale les bugs, les mauvaises pratiques et les vulnérabilités. Le pipeline pourra ensuite refuser un code qui ne passe pas la porte.
+
+#### Préparation de la VM
+- **Ressources** : 15 Gio de RAM, 2 processeurs, 58 Go libres. C'est suffisant (SonarQube embarque Elasticsearch, qui consomme beaucoup).
+- **Java** : je garde Java 17 par défaut pour compiler Truitteur. SonarQube demande Java 21 [9].
+- **PostgreSQL 15** [9] : j'ai créé un utilisateur `sonarqube` et une base du même nom (UTF8), puis j'ai donné à l'utilisateur un mot de passe aléatoire de 24 caractères, généré avec `openssl` et gardé dans un fichier en `umask 077`. Le mot de passe n'est jamais affiché ni publié.
+- **Réglages du noyau** : `vm.max_map_count=524288` et `fs.file-max=131072`, mis dans `/etc/sysctl.d/99-sonarqube.conf`. Le premier est la limite de zones mémoire par processus et le second le nombre maximal de fichiers ouverts ; Elasticsearch refuse de démarrer si ces valeurs sont trop basses. Les valeurs s'appliquent même après un redémarrage grâce au fichier.
+- **Utilisateur dédié** : `sonarqube`, compte système sans dossier personnel et avec le shell `nologin`. Personne ne peut s'y connecter, et si SonarQube est compromis, l'attaquant n'a que les droits de ce compte.
+
+![Ressources de la VM](captures/64-sonar-ressources-vm.png)
+![PostgreSQL 15](captures/65-sonar-postgresql-version.png)
+![Création de l'utilisateur et de la base](captures/66-sonar-base-et-utilisateur.png)
+![Mot de passe de la base (non affiché)](captures/67-sonar-mot-de-passe-base.png)
+![Réglages du noyau](captures/68-sonar-noyau-sysctl.png)
+![Vérification des réglages](captures/69-sonar-noyau-verification.png)
+![Utilisateur système sonarqube](captures/70-sonar-utilisateur-systeme.png)
+
+#### Téléchargement et installation
+J'ai installé SonarQube Community Build 26.12 avec l'archive ZIP plutôt que Docker, pour ne pas mélanger Docker avec les règles iptables déjà en place (Docker ajoute ses propres règles). J'ai vérifié l'archive avec son empreinte **sha256** (réponse `OK`) avant de la décompresser dans `/opt/sonarqube`, puis donné ce dossier à l'utilisateur `sonarqube`.
+
+![Installation de unzip](captures/71-sonar-installation-unzip.png)
+![Lien de téléchargement valide](captures/72-sonar-lien-telechargement.png)
+![Téléchargement et vérification sha256](captures/73-sonar-telechargement-empreinte.png)
+![Décompression](captures/74-sonar-decompression.png)
+![Droits sur /opt/sonarqube](captures/75-sonar-droits-opt.png)
+
+#### Configuration
+J'ai ajouté à `sonar.properties` la connexion à PostgreSQL et fait écouter SonarQube **uniquement en local** (`127.0.0.1:9000`), comme pour Jenkins. Le fichier est en `chmod 640` (lecture seule pour le groupe, rien pour les autres) car il contient le mot de passe de la base. J'ai vérifié le contenu avec `grep -v password` pour ne pas l'afficher.
+
+![Ajout de la configuration](captures/76-sonar-configuration.png)
+![Droits du fichier de configuration](captures/77-sonar-droits-fichier-config.png)
+
+#### Service systemd et mon erreur sur Java
+J'ai écrit [`sonarqube.service`](cicd/sonarqube/sonarqube.service), avec l'utilisateur `sonarqube` et des limites de fichiers ouverts et de processus.
+
+![Vérification de Java 21](captures/78-sonar-java21-verification.png)
+![Fichier du service](captures/79-sonar-service-fichier.png)
+![daemon-reload et lecture du service](captures/80-sonar-service-daemon-reload.png)
+![Démarrage du service](captures/81-sonar-demarrage-service.png)
+
+**Premier échec.** Je pensais que le JRE 21 de Jenkins suffisait. Mais SonarQube s'arrête avec `Module jdk.jlink not found` : il lui faut le **JDK** 21 complet, et non le JRE, que j'avais déjà [9]. C'était mon erreur de ne pas avoir relu la documentation avant. J'ai installé `temurin-21-jdk` et changé `SONAR_JAVA_PATH` dans le service.
+
+![Échec : module jdk.jlink introuvable](captures/82-sonar-echec-jdk-jlink.png)
+
+**Effet de bord.** Installer le JDK 21 a fait passer `javac` en version 21, alors que je compile Truitteur en Java 17. J'ai remis `javac` en 17 avec `update-alternatives --set javac`. `java -version` reste en 17. Les autres outils du JDK 21 (`jar`, `jlink`, `keytool`…) restent en mode automatique sur Temurin 21 : sans conséquence pour le projet, mais à savoir.
+
+![javac passé en 21](captures/83-jdk21-javac-passe-en-21.png)
+![javac remis en 17](captures/84-jdk21-javac-remis-en-17.png)
+
+Ensuite SonarQube a démarré : l'API locale répond `"status":"UP"` (il faut attendre un peu au premier lancement, elle répond d'abord `STARTING`).
+
+![Statut UP](captures/85-sonar-statut-up.png)
+
+#### SonarQube sous `/sonar` derrière nginx
+Plutôt qu'un deuxième nom de domaine, j'ai mis SonarQube sous un chemin : `https://<nom de la VM>/sonar`. Pour cela :
+1. `sonar.web.context=/sonar` dans `sonar.properties`, puis redémarrage du service.
+2. Un fichier nginx séparé [`cicd/nginx/sonarqube.conf`](cicd/nginx/sonarqube.conf) (dans `/etc/nginx/snippets/`), inclus dans le serveur de Jenkins avec une ligne `include`. J'ai fait une sauvegarde du fichier avant, ajouté la ligne avec `sed`, vérifié avec `nginx -t` puis fait `reload`.
+
+Le HTTPS et la restriction du port 443 à mon IP sont ceux de Jenkins : je n'ai rien à rouvrir dans le pare-feu.
+
+![Chemin /sonar et redémarrage](captures/86-sonar-chemin-sonar-et-redemarrage.png)
+![Fichier nginx de SonarQube](captures/87-nginx-snippet-sonarqube.png)
+![Branchement dans nginx et nginx -t](captures/88-nginx-branchement-et-test.png)
+![Tests HTTPS](captures/89-nginx-sonar-tests-https.png)
+
+#### Premier accès
+La page de connexion s'affiche en HTTPS avec le cadenas. J'ai changé tout de suite le mot de passe par défaut de `admin` (le compte par défaut est connu de tout le monde), avec un mot de passe fort, puis j'arrive sur la page de création de projet.
+
+![Page de connexion](captures/90-sonar-page-connexion.png)
+![Page d'accueil après changement du mot de passe](captures/91-sonar-page-accueil.png)
+
+#### Fichiers du dépôt
+- [`cicd/sonarqube/sonarqube.service`](cicd/sonarqube/sonarqube.service) → `/etc/systemd/system/sonarqube.service`
+- [`cicd/sonarqube/99-sonarqube.conf`](cicd/sonarqube/99-sonarqube.conf) → `/etc/sysctl.d/99-sonarqube.conf`
+- [`cicd/sonarqube/sonar.properties.ajouts`](cicd/sonarqube/sonar.properties.ajouts) → lignes ajoutées à `/opt/sonarqube/conf/sonar.properties` (**sans** le mot de passe)
+- [`cicd/nginx/sonarqube.conf`](cicd/nginx/sonarqube.conf) → `/etc/nginx/snippets/sonarqube.conf`
+- [`cicd/nginx/jenkins`](cicd/nginx/jenkins) mis à jour avec la ligne `include`.
+
+#### Mes tests
+| Test | Ce que j'attends | Résultat |
+|------|------------------|----------|
+| `sudo sysctl vm.max_map_count fs.file-max` | 524288 et 131072 | ✅ |
+| `sha256sum -c` sur l'archive | `OK` | ✅ |
+| `curl http://127.0.0.1:9000/sonar/api/system/status` | `"status":"UP"` | ✅ |
+| `sudo nginx -t` | syntaxe OK | ✅ |
+| `curl -sI https://<nom>/sonar/` (en local) | `200` | ✅ |
+| `curl -sI https://<nom>/` | `403` (Jenkins protégé) | ✅ |
+| Navigateur → `/sonar` | page de connexion en HTTPS | ✅ |
+
+#### Les problèmes que j'ai eus
+- **SSH qui se fige** : délai d'inactivité Azure, réglé par `ServerAliveInterval`.
+- **`sysctl: command not found`** : `sysctl` est dans `/usr/sbin`, que l'utilisateur normal n'a pas dans son `PATH` ; avec `sudo` ça marche.
+- **`systemctl cat` refusé** : mon fichier de service avait été créé avec des droits trop stricts. `chmod 644` l'a réglé.
+- **SonarQube ne démarre pas** : JRE au lieu de JDK (voir plus haut).
+- **SonarQube arrêté après la pause** : le service n'était pas activé au démarrage. `systemctl enable` l'a réglé.
+
+#### Ce qu'il me reste à faire
+- Installer Nexus 3.
+- Relier Jenkins et SonarQube (jeton d'analyse et plugin), puis écrire le `Jenkinsfile` dans `pipeline/` en fixant `JAVA_HOME` sur Java 17 (les processus lancés par Jenkins héritent de Java 21).
+- Faire tourner les builds sur un agent séparé plutôt que sur le nœud intégré.
+- Restreindre la règle SSH du NSG, ajouter HSTS et les IP de l'équipe sur le port 443.
+- Mettre ces commandes dans un script de réinstallation.
 
 ## Sources
 
@@ -860,3 +979,5 @@ Au début, Jenkins écoutait sur toutes les interfaces (`*:8080`). Le NSG et ipt
 [7] Eclipse Adoptium, « Installing Eclipse Temurin on Linux ». [En ligne]. Disponible : https://adoptium.net/installation/linux/
 
 [8] Let's Encrypt, « Expiration Notification Service Has Ended », 2025. [En ligne]. Disponible : https://letsencrypt.org/2025/06/26/expiration-notification-service-has-ended.html
+
+[9] SonarSource, « SonarQube Community Build Documentation ». [En ligne]. Disponible : https://docs.sonarsource.com/sonarqube-community-build/

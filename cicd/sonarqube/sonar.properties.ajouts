@@ -1,0 +1,8 @@
+# Lignes ajoutées à la fin de /opt/sonarqube/conf/sonar.properties
+# (fichier en chmod 640, propriétaire sonarqube).
+sonar.jdbc.username=sonarqube
+sonar.jdbc.url=jdbc:postgresql://localhost/sonarqube
+# sonar.jdbc.password=<mot de passe aléatoire, uniquement sur la VM, jamais sur GitHub>
+sonar.web.host=127.0.0.1
+sonar.web.port=9000
+sonar.web.context=/sonar

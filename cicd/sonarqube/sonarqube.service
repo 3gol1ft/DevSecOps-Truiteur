@@ -1,0 +1,21 @@
+# /etc/systemd/system/sonarqube.service
+# SonarQube lancé par un utilisateur système sans shell (sonarqube),
+# avec Temurin 21 JDK (le JRE seul ne suffit pas : module jdk.jlink).
+[Unit]
+Description=SonarQube (analyse de code)
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=sonarqube
+Group=sonarqube
+Environment="SONAR_JAVA_PATH=/usr/lib/jvm/temurin-21-jdk-amd64/bin/java"
+ExecStart=/opt/sonarqube/bin/linux-x86-64/sonar.sh console
+LimitNOFILE=131072
+LimitNPROC=8192
+TimeoutStartSec=300
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

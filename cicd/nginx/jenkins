@@ -11,6 +11,7 @@ server {
     server_name truitteur-cicd.francecentral.cloudapp.azure.com;
 
     ignore_invalid_headers off;
+    include snippets/sonarqube.conf;
     client_max_body_size 10m;
 
     add_header X-Content-Type-Options "nosniff" always;
