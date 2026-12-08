@@ -12,6 +12,7 @@ server {
 
     ignore_invalid_headers off;
     include snippets/sonarqube.conf;
+    include snippets/nexus.conf;
     client_max_body_size 10m;
 
     add_header X-Content-Type-Options "nosniff" always;

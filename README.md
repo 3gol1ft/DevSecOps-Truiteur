@@ -53,10 +53,10 @@ _Schéma d'architecture à ajouter._
 | SSH | Validé (prod et CI/CD) | Lucien · Ayoub |
 | Iptables | Validé (prod et CI/CD) | Lucien · Ayoub |
 | Prod | En cours (services installés, application à déployer) | Lucien |
-| Serveur CI/CD | En cours (SSH, pare-feu, Java, Jenkins, nginx/HTTPS et SonarQube faits ; Nexus à installer) | Ayoub |
+| Serveur CI/CD | En cours (SSH, pare-feu, Java, Jenkins, nginx/HTTPS, SonarQube et Nexus faits ; pipeline à écrire) | Ayoub |
 | Jenkins | En cours (installé et accessible en HTTPS ; plugins et pipeline à configurer) | Ayoub |
 | Sonar | En cours (installé et accessible en HTTPS sous /sonar, mot de passe admin changé ; projet et lien avec Jenkins à faire) | Ayoub |
-| Nexus | À faire | Ayoub |
+| Nexus | En cours (installé et accessible en HTTPS sous /nexus, mot de passe admin changé, accès anonyme désactivé ; compte Jenkins à créer) | Ayoub |
 | Pipeline | À faire | Ayoub |
 | Analyse | À faire | Steven / Lucas |
 | Déploiement | À faire | Tous |
@@ -840,7 +840,7 @@ Au début, Jenkins écoutait sur toutes les interfaces (`*:8080`). Le NSG et ipt
 - Ajouter les IP de Lucas, Lucien et Steven à la règle `Allow-HTTPS-admin` quand ils auront besoin de Jenkins (pour l'instant il n'y a que la mienne).
 - Ajouter l'en-tête HSTS à nginx, comme sur la prod, puis tester avec SSL Labs.
 - Lire l'avertissement de Jenkins dans « Administrer Jenkins » (la pastille rouge) et décider où tournent les builds (le nœud intégré a 2 exécuteurs).
-- SonarQube est installé (étape 5) ; installer Nexus 3 derrière le même nginx, puis écrire le `Jenkinsfile` dans `pipeline/`.
+- SonarQube (étape 5) et Nexus (étape 6) sont installés ; reste à relier les outils, puis écrire le `Jenkinsfile` dans `pipeline/`.
 - Mettre toutes ces commandes dans un script de réinstallation de la CI/CD, comme `cicd/setup-cicd.sh` pour la sécurité de base.
 
 ### Étape 5 (CI/CD) – Durcissement de Jenkins et installation de SonarQube
@@ -956,11 +956,135 @@ La page de connexion s'affiche en HTTPS avec le cadenas. J'ai changé tout de su
 - **SonarQube arrêté après la pause** : le service n'était pas activé au démarrage. `systemctl enable` l'a réglé.
 
 #### Ce qu'il me reste à faire
-- Installer Nexus 3.
 - Relier Jenkins et SonarQube (jeton d'analyse et plugin), puis écrire le `Jenkinsfile` dans `pipeline/` en fixant `JAVA_HOME` sur Java 17 (les processus lancés par Jenkins héritent de Java 21).
 - Faire tourner les builds sur un agent séparé plutôt que sur le nœud intégré.
 - Restreindre la règle SSH du NSG, ajouter HSTS et les IP de l'équipe sur le port 443.
 - Mettre ces commandes dans un script de réinstallation.
+
+### Étape 6 (CI/CD) – Installation de Nexus Repository
+
+#### Ce que je voulais faire
+Installer **Nexus Repository 3** sur `truitteur-cicd`, derrière le même nginx et le même HTTPS que Jenkins et SonarQube, sous le chemin `/nexus`.
+
+#### À quoi sert Nexus dans notre chaîne ?
+Nexus est l'entrepôt de fichiers de la CI/CD, il sert à deux choses :
+- **Fournir les bibliothèques à Maven.** Maven est l'outil qui construit un projet Java : il compile le code, lance les tests et fabrique le `.jar`. Il télécharge les bibliothèques listées dans le `pom.xml` depuis Maven Central. Avec Nexus, le dépôt `maven-central` est un **proxy** : il va les chercher une seule fois sur Internet, les garde, puis les redonne aux builds suivants (plus rapide, et on ne dépend plus d'un site extérieur à chaque build).
+- **Garder nos propres builds.** Jenkins déposera le `.jar` de Truitteur dans Nexus avec un numéro de version. On saura toujours quelle version part en prod et on pourra revenir en arrière.
+
+Dans la chaîne : Jenkins lance les étapes, Maven construit, SonarQube juge le code, Nexus stocke.
+
+#### Vérifications avant de commencer
+Après le redémarrage de la VM, les 5 services (`jenkins`, `nginx`, `fail2ban`, `sonarqube`, `postgresql`) sont `active`. Il reste 12 Gio de mémoire disponibles et 55 Go de disque, ce qui suffit pour Nexus (qui prend environ 2,7 Go de mémoire Java).
+
+![Services actifs](captures/92-nexus-services-actifs.png)
+![Mémoire et disque](captures/93-nexus-ressources-vm.png)
+
+#### Téléchargement et vérification
+J'ai pris la version **3.99.0-15** (Linux x86-64) sur le site de Sonatype [10]. J'ai d'abord vérifié que le lien répond (`HTTP/2 200`), puis téléchargé l'archive (432 Mo) et comparé son empreinte **sha256** avec celle publiée par Sonatype : elles sont identiques, donc l'archive n'est ni corrompue ni modifiée.
+
+![Lien valide](captures/94-nexus-lien-telechargement.png)
+![Téléchargement](captures/96-nexus-telechargement.png)
+![Empreinte publiée par Sonatype](captures/97-nexus-empreinte-sha256-fichier.png)
+![Comparaison des deux empreintes](captures/98-nexus-empreinte-sha256-comparaison.png)
+
+#### Utilisateur dédié et installation
+Comme pour SonarQube, Nexus tourne avec un compte système `nexus` : sans dossier personnel et avec le shell `nologin`, personne ne peut s'y connecter. J'ai décompressé l'archive dans `/opt`, ce qui crée deux dossiers :
+- `nexus-3.99.0-15` : le programme ;
+- `sonatype-work` : les **données** de Nexus (dépôts, base interne, journaux). Il porte le nom de l'éditeur, **Sonatype**, qui n'a rien à voir avec SonarSource, l'éditeur de SonarQube. Programme et données sont séparés pour pouvoir mettre à jour l'un sans toucher l'autre.
+
+Ensuite, `chown -R nexus:nexus` leur donne comme propriétaire l'utilisateur `nexus` [10].
+
+![Utilisateur nexus](captures/95-nexus-utilisateur-systeme.png)
+![Décompression dans /opt](captures/99-nexus-decompression-opt.png)
+![Propriétaire des dossiers](captures/100-nexus-droits-opt.png)
+
+#### Mémoire et Java
+Le fichier `nexus.vmoptions` fixe la mémoire Java à environ 2,7 Go (`-Xms2703m -Xmx2703m`). J'ai gardé cette valeur par défaut, calculée pour ce genre de machine [11]. Autre point utile : l'archive contient **son propre JDK** (un Temurin 25 dans `/opt/nexus-3.99.0-15/jdk/`). Nexus ne dépend donc ni de Java 17 (celui du projet), ni de Java 21 (celui de Jenkins et SonarQube), et il n'y a rien à régler de ce côté.
+
+![Options de mémoire](captures/101-nexus-options-memoire.png)
+
+#### Configuration
+Dans `/opt/sonatype-work/nexus3/etc/nexus.properties`, créé avec l'utilisateur `nexus`, j'ai mis trois lignes :
+- `application-host=127.0.0.1` : Nexus n'écoute qu'en local, comme Jenkins et SonarQube ;
+- `application-port=8081` : le port par défaut, non ouvert dans le pare-feu ;
+- `nexus-context-path=/nexus` : Nexus répond sous `/nexus/`, comme SonarQube sous `/sonar/` (un seul nom de domaine pour les trois outils).
+
+![Dossier de réglages](captures/102-nexus-dossier-reglages.png)
+![Les trois réglages](captures/103-nexus-reglages-properties.png)
+
+#### Service systemd
+J'ai écrit [`nexus.service`](cicd/nexus/nexus.service) : utilisateur `nexus`, limite de fichiers ouverts à 65536 (Nexus en ouvre beaucoup) et 10 minutes de délai de démarrage (le premier lancement est long). Cette fois, j'ai utilisé `systemctl enable --now` : le service est activé au démarrage et lancé en même temps. Pour SonarQube, j'avais oublié l'activation. Après environ une minute, le service est `active (running)` et Nexus répond `200` en local sur `/nexus/`.
+
+![Fichier du service et droits](captures/104-nexus-service-droits.png)
+![Activation du service](captures/105-nexus-service-activation.png)
+![Statut et réponse 200](captures/106-nexus-service-statut-et-reponse.png)
+
+#### Branchement dans nginx
+Même méthode que pour SonarQube : un petit fichier [`cicd/nginx/nexus.conf`](cicd/nginx/nexus.conf) dans `/etc/nginx/snippets/`, inclus dans le serveur de Jenkins par une ligne `include`, après une sauvegarde du fichier d'origine. La différence est `client_max_body_size 1g` : la limite générale du serveur est de 10 Mo, et nginx refuserait (erreur `413`) les `.jar` envoyés par Maven. Elle s'applique seulement à `/nexus/`, Jenkins et SonarQube gardent leur limite de 10 Mo. Après `nginx -t` puis `reload`, le test HTTPS depuis la VM répond `200 OK`.
+
+![Fichier nginx de Nexus](captures/107-nexus-nginx-snippet.png)
+![Branchement dans nginx](captures/108-nexus-nginx-branchement.png)
+![Test nginx et réponse HTTPS](captures/109-nexus-nginx-test-https.png)
+
+#### Premier accès et sécurité
+- Le mot de passe initial de `admin` est généré au premier démarrage dans un fichier sur la VM (`admin.password`). Je l'ai lu avec `sudo cat` et je n'en ai fait aucune capture.
+- Je me suis connecté en HTTPS, puis l'assistant m'a fait changer le mot de passe (un mot de passe fort, que je n'utilise nulle part ailleurs).
+- À l'étape « Anonymous Access », j'ai choisi **Disable anonymous access** : il faut un compte pour lire les dépôts. J'ai vérifié ensuite dans Security > Anonymous Access que la case est bien décochée.
+- À la dernière étape (adresse publique), j'ai laissé les valeurs par défaut : « Accept reverse proxy headers » reste cochée, ce qui est sans risque puisque Nexus n'est joignable que par notre nginx.
+
+![Page de connexion](captures/110-nexus-page-connexion.png)
+![Assistant : accès anonyme désactivé](captures/111-nexus-assistant-acces-anonyme.png)
+![Assistant : adresse publique](captures/112-nexus-assistant-adresse-publique.png)
+![Tableau de bord](captures/113-nexus-tableau-de-bord.png)
+![Accès anonyme désactivé](captures/114-nexus-acces-anonyme-desactive.png)
+
+#### Vérifications de santé de Nexus
+Le tableau de bord indiquait 2 contrôles « Unhealthy ». Dans Support > Status, il en restait **un seul** : « Default Secret Encryption Key » (Nexus chiffre certains secrets de sa configuration avec une clé par défaut, la même pour toutes les installations). Le second, très probablement « Default Admin Credentials », était repassé au vert après le changement du mot de passe (je ne l'ai pas vérifié directement). Je laisse le premier pour l'instant : je ne stocke aucun secret dans Nexus et il n'écoute qu'en local. Je le corrigerai plus tard, avec la documentation de la version 3.99.
+
+![Vérifications de santé](captures/115-nexus-verifications-etat.png)
+
+#### Les dépôts Maven déjà présents
+Nexus a créé 7 dépôts par défaut. Seuls les 4 dépôts Maven nous servent (les 3 dépôts NuGet, pour .NET, sont inutiles ici). Dans la vue « Browse », ils n'apparaissaient pas au début parce qu'un filtre « NuGet » était actif : il faut le changer.
+
+| Dépôt | Type | Rôle |
+|-------|------|------|
+| `maven-central` | Proxy | Cache de Maven Central |
+| `maven-releases` | Hosted | Nos versions finales |
+| `maven-snapshots` | Hosted | Nos versions en cours (`-SNAPSHOT`) |
+| `maven-public` | Group | Regroupe les trois autres : c'est l'adresse que Maven utilisera |
+
+La version gratuite (Community Edition) est limitée à 40 000 composants, très au-dessus de nos besoins : le compteur affiche 0 pour l'instant.
+
+![Les 4 dépôts Maven](captures/116-nexus-depots-maven.png)
+
+#### Fichiers du dépôt
+- [`cicd/nexus/nexus.service`](cicd/nexus/nexus.service) → `/etc/systemd/system/nexus.service`
+- [`cicd/nexus/nexus.properties`](cicd/nexus/nexus.properties) → `/opt/sonatype-work/nexus3/etc/nexus.properties`
+- [`cicd/nginx/nexus.conf`](cicd/nginx/nexus.conf) → `/etc/nginx/snippets/nexus.conf`
+- [`cicd/nginx/jenkins`](cicd/nginx/jenkins) mis à jour avec la ligne `include snippets/nexus.conf;`
+- Les mots de passe et les données de Nexus (`sonatype-work`) restent sur la VM et ne sont **pas** sur GitHub.
+
+#### Mes tests
+| Test | Ce que j'attends | Résultat |
+|------|------------------|----------|
+| `sha256sum` de l'archive | Identique à celle de Sonatype | ✅ |
+| `systemctl status nexus` | `active (running)`, `enabled` | ✅ |
+| `curl http://127.0.0.1:8081/nexus/` | `200` | ✅ |
+| `sudo nginx -t` | syntaxe OK | ✅ |
+| `curl -sI https://<nom>/nexus/` (en local) | `200 OK` | ✅ |
+| Navigateur → `/nexus/` | Page de connexion en HTTPS | ✅ |
+| Security > Anonymous Access | Case décochée | ✅ |
+| Support > Status | 1 seul contrôle en rouge (clé de chiffrement) | ⚠️ connu |
+
+#### Les problèmes que j'ai eus
+- **Vue « Browse » incomplète** : seuls les dépôts NuGet s'affichaient. C'était un filtre de format actif, pas un problème de Nexus.
+- **Ligne oubliée dans `nexus.properties`** : j'avais fait les lignes `host` et `port` mais pas `nexus-context-path` ; je l'ai vu en relisant le fichier avec `cat`. Sans elle, nginx n'aurait pas trouvé Nexus sous `/nexus/`.
+- **`daemon-reload` oublié** après avoir créé le service : à lancer avant `enable --now`.
+
+#### Ce qu'il me reste à faire
+- Créer dans Nexus un compte dédié à Jenkins, avec seulement les droits nécessaires (Jenkins n'utilisera jamais `admin`).
+- Régler la clé de chiffrement par défaut.
+- Relier Jenkins à SonarQube (jeton d'analyse, plugin) et à Nexus, puis écrire le `Jenkinsfile` dans `pipeline/` en fixant `JAVA_HOME` sur Java 17.
 
 ## Sources
 
@@ -981,3 +1105,7 @@ La page de connexion s'affiche en HTTPS avec le cadenas. J'ai changé tout de su
 [8] Let's Encrypt, « Expiration Notification Service Has Ended », 2025. [En ligne]. Disponible : https://letsencrypt.org/2025/06/26/expiration-notification-service-has-ended.html
 
 [9] SonarSource, « SonarQube Community Build Documentation ». [En ligne]. Disponible : https://docs.sonarsource.com/sonarqube-community-build/
+
+[10] Sonatype, « Installation Methods », *Sonatype Nexus Repository Documentation*. [En ligne]. Disponible : https://help.sonatype.com/repomanager3/installation/installation-methods
+
+[11] Sonatype, « Sonatype Nexus Repository System Requirements ». [En ligne]. Disponible : https://help.sonatype.com/repomanager3/installation/system-requirements

@@ -1,0 +1,19 @@
+# /etc/systemd/system/nexus.service
+# Nexus Repository 3 lancé par un utilisateur système sans shell (nexus).
+# L'archive contient son propre JDK : pas de dépendance au Java de la VM.
+[Unit]
+Description=Nexus (depot d'artefacts)
+After=network-online.target
+
+[Service]
+Type=forking
+User=nexus
+Group=nexus
+ExecStart=/opt/nexus-3.99.0-15/bin/nexus start
+ExecStop=/opt/nexus-3.99.0-15/bin/nexus stop
+LimitNOFILE=65536
+TimeoutStartSec=600
+Restart=on-abort
+
+[Install]
+WantedBy=multi-user.target
