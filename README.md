@@ -53,10 +53,10 @@ _Schéma d'architecture à ajouter._
 | SSH | Validé (prod et CI/CD) | Lucien · Ayoub |
 | Iptables | Validé (prod et CI/CD) | Lucien · Ayoub |
 | Prod | En cours (services installés, application à déployer) | Lucien |
-| Serveur CI/CD | En cours (SSH, pare-feu, Java, Jenkins, nginx/HTTPS, SonarQube et Nexus faits ; pipeline à écrire) | Ayoub |
-| Jenkins | En cours (installé et accessible en HTTPS ; plugins et pipeline à configurer) | Ayoub |
-| Sonar | En cours (installé et accessible en HTTPS sous /sonar, mot de passe admin changé ; projet et lien avec Jenkins à faire) | Ayoub |
-| Nexus | En cours (installé et accessible en HTTPS sous /nexus, mot de passe admin changé, accès anonyme désactivé ; compte Jenkins à créer) | Ayoub |
+| Serveur CI/CD | En cours (SSH, pare-feu, Java, Jenkins, nginx/HTTPS, SonarQube et Nexus faits et reliés à Jenkins ; pipeline à écrire) | Ayoub |
+| Jenkins | En cours (installé et accessible en HTTPS ; plugin SonarQube, serveur SonarQube et accès Nexus configurés ; pipeline à écrire) | Ayoub |
+| Sonar | En cours (installé et accessible en HTTPS sous /sonar, mot de passe admin changé, jeton d'analyse créé et relié à Jenkins ; projet à créer) | Ayoub |
+| Nexus | En cours (installé et accessible en HTTPS sous /nexus, mot de passe admin changé, accès anonyme désactivé, compte Jenkins créé et relié à Jenkins ; mots de passe à revoir avant la prod) | Ayoub |
 | Pipeline | À faire | Ayoub |
 | Analyse | À faire | Steven / Lucas |
 | Déploiement | À faire | Tous |
@@ -840,7 +840,7 @@ Au début, Jenkins écoutait sur toutes les interfaces (`*:8080`). Le NSG et ipt
 - Ajouter les IP de Lucas, Lucien et Steven à la règle `Allow-HTTPS-admin` quand ils auront besoin de Jenkins (pour l'instant il n'y a que la mienne).
 - Ajouter l'en-tête HSTS à nginx, comme sur la prod, puis tester avec SSL Labs.
 - Lire l'avertissement de Jenkins dans « Administrer Jenkins » (la pastille rouge) et décider où tournent les builds (le nœud intégré a 2 exécuteurs).
-- SonarQube (étape 5) et Nexus (étape 6) sont installés ; reste à relier les outils, puis écrire le `Jenkinsfile` dans `pipeline/`.
+- SonarQube (étape 5) et Nexus (étape 6) sont installés et reliés à Jenkins (étape 7) ; reste à écrire le `Jenkinsfile` dans `pipeline/`.
 - Mettre toutes ces commandes dans un script de réinstallation de la CI/CD, comme `cicd/setup-cicd.sh` pour la sécurité de base.
 
 ### Étape 5 (CI/CD) – Durcissement de Jenkins et installation de SonarQube
@@ -1085,6 +1085,50 @@ La version gratuite (Community Edition) est limitée à 40 000 composants, très
 - Créer dans Nexus un compte dédié à Jenkins, avec seulement les droits nécessaires (Jenkins n'utilisera jamais `admin`).
 - Régler la clé de chiffrement par défaut.
 - Relier Jenkins à SonarQube (jeton d'analyse, plugin) et à Nexus, puis écrire le `Jenkinsfile` dans `pipeline/` en fixant `JAVA_HOME` sur Java 17.
+
+### Étape 7 (CI/CD) – Relier Jenkins à SonarQube et à Nexus
+
+Dans cette étape, je prépare Jenkins pour le futur pipeline : il doit pouvoir envoyer ses analyses à SonarQube et déposer ses fichiers dans Nexus.
+
+#### SonarQube
+Je vérifie d'abord que l'authentification est bien obligatoire (*Force user authentication*, activée par défaut).
+
+![Authentification obligatoire dans SonarQube](captures/117-sonarqube-force-authentication.png)
+
+Puis je crée un **jeton d'analyse** (My Account > Security). Il sert à Jenkins à la place d'un mot de passe, et il ne s'affiche qu'une seule fois : je l'ai donc rangé directement dans un gestionnaire de mots de passe.
+
+![Page des jetons](captures/118-sonarqube-page-tokens.png)
+![Formulaire du jeton](captures/119-sonarqube-formulaire-token.png)
+
+#### Jenkins
+J'installe le plugin **SonarQube Scanner**.
+
+![Plugin sélectionné](captures/120-jenkins-plugin-sonarqube-selection.png)
+![Plugin installé](captures/121-jenkins-plugin-sonarqube-installe.png)
+
+Je range ensuite le jeton dans les **credentials** de Jenkins (type « Secret text »), au lieu de l'écrire en clair dans un script.
+
+![Types de credentials](captures/122-jenkins-ajout-credential-types.png)
+![Formulaire du credential](captures/123-jenkins-credential-secret-text.png)
+![Credential créé](captures/124-jenkins-credential-sonar-token.png)
+
+Je déclare enfin le serveur SonarQube dans *Administrer Jenkins > System*, avec l'adresse locale `http://127.0.0.1:9000/sonar`. Jenkins et SonarQube sont sur la même VM : ils se parlent sans passer par Internet.
+
+![Serveur SonarQube dans Jenkins](captures/125-jenkins-serveur-sonarqube.png)
+
+#### Nexus
+Le tableau de bord montre les dépôts Maven et NuGet créés avec l'installation.
+
+![Tableau de bord Nexus](captures/126-nexus-tableau-de-bord.png)
+
+Pour que Jenkins puisse y déposer des fichiers, je lui enregistre le compte `jenkins` (type « Nom d'utilisateur et mot de passe »). Ce compte a des droits limités : il peut déposer des artefacts mais ne peut pas administrer Nexus.
+
+![Formulaire du credential Nexus](captures/127-jenkins-credential-nexus-formulaire.png)
+![Liste des credentials](captures/128-jenkins-liste-credentials.png)
+
+#### Ce qu'il me reste à faire
+- Écrire le `Jenkinsfile` dans `pipeline/`, tester la chaîne complète (compilation, analyse, dépôt).
+- Revoir les mots de passe et le jeton avant la mise en production.
 
 ## Sources
 
