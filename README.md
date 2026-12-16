@@ -205,6 +205,8 @@ Les correctifs de sécurité Debian sont installés automatiquement chaque jour.
 
 Fichiers : [`prod/ssh/00-hardening.conf`](prod/ssh/00-hardening.conf), [`prod/apt/20auto-upgrades`](prod/apt/20auto-upgrades).
 
+Sources : [9], [10], [11], [12], [13].
+
 ### Étape 2 – Pare-feu iptables (serveur de production)
 
 **Ce que demande le sujet :** un pare-feu le moins permissif possible : tout en DROP, et on n'autorise en entrée et en sortie que ce dont on a besoin.
@@ -290,6 +292,8 @@ Devant la VM, le NSG d'Azure filtre aussi les connexions entrantes. Seuls les po
 
 Fichiers : [`prod/iptables/rules.v4`](prod/iptables/rules.v4), [`prod/iptables/rules.v6`](prod/iptables/rules.v6).
 
+Sources : [14], [15], [16], [27].
+
 ### Étape 3 – Java 17 et PostgreSQL 15 (serveur de production)
 
 **Ce que demande le sujet :** une JRE Java 17 et un serveur PostgreSQL 15.
@@ -339,6 +343,8 @@ prod$ sudo bash -c 'source /etc/truitteur/truitteur.env; PGPASSWORD=$SPRING_DATA
 --------------
  truitteur
 ```
+
+Sources : [19], [20].
 
 ### Étape 4 – nginx et HTTPS (serveur de production)
 
@@ -435,6 +441,8 @@ Note obtenue sur SSL Labs (Qualys) :
 
 Fichier : [`prod/nginx/truitteur`](prod/nginx/truitteur).
 
+Sources : [21], [22], [23].
+
 ### Étape 5 – Service systemd (serveur de production)
 
 **Ce que demande le sujet (bonus) :** une configuration systemd pour lancer l'application automatiquement au démarrage.
@@ -489,6 +497,8 @@ enabled
 Le service démarrera dès que la pipeline aura livré le fichier `truitteur.jar`.
 
 Fichier : [`prod/systemd/truitteur.service`](prod/systemd/truitteur.service).
+
+Source : [24].
 
 ### Étape 6 – Compte de déploiement (serveur de production)
 
@@ -553,6 +563,8 @@ Avec ce découpage, l'application ne peut pas modifier son propre code : même s
 
 Fichiers : [`prod/deploy/authorized_keys`](prod/deploy/authorized_keys), [`prod/deploy/sudoers-deploy`](prod/deploy/sudoers-deploy), [`prod/setup-prod.sh`](prod/setup-prod.sh).
 
+Sources : [25], [26].
+
 ### Bonus – Ajouts de sécurité (serveur de production)
 
 Une fois le minimum demandé terminé, nous avons ajouté quelques protections supplémentaires.
@@ -596,6 +608,8 @@ Status for the jail: sshd
 ```
 
 Fichier : [`prod/fail2ban/jail.local`](prod/fail2ban/jail.local).
+
+Sources : [17], [18].
 
 #### Journaliser les paquets bloqués (iptables)
 Pour savoir ce que le pare-feu refuse, nous avons ajouté une ligne juste avant `COMMIT` dans `/etc/iptables/rules.v4` :
@@ -1194,3 +1208,41 @@ Ajouts encore possibles :
 [7] Sonatype, « Installation Methods », *Sonatype Nexus Repository Documentation*. [En ligne]. Disponible : https://help.sonatype.com/repomanager3/installation/installation-methods
 
 [8] Sonatype, « Sonatype Nexus Repository System Requirements ». [En ligne]. Disponible : https://help.sonatype.com/repomanager3/installation/system-requirements
+
+[9] Linuxize, « SSH Hardening Guide: Best Practices for Linux Servers ». [En ligne]. Disponible : https://linuxize.com/post/ssh-hardening-best-practices/
+
+[10] Virtua.cloud, « SSH Hardening on a Linux VPS: Complete sshd_config Security Guide ». [En ligne]. Disponible : https://www.virtua.cloud/learn/en/tutorials/ssh-security-config-linux-vps
+
+[11] Debian, « sshd_config(5) », *Debian Manpages*. [En ligne]. Disponible : https://manpages.debian.org/sshd_config
+
+[12] Debian, « PeriodicUpdates », *Debian Wiki*. [En ligne]. Disponible : https://wiki.debian.org/PeriodicUpdates
+
+[13] Canonical, « Automatic updates », *Ubuntu Server documentation*. [En ligne]. Disponible : https://documentation.ubuntu.com/server/how-to/software/automatic-updates
+
+[14] Debian, « iptables », *Debian Wiki*. [En ligne]. Disponible : https://wiki.debian.org/iptables
+
+[15] UpCloud, « How to configure iptables on Debian ». [En ligne]. Disponible : https://upcloud.com/community/tutorials/configure-iptables-debian/
+
+[16] Microsoft, « What is IP address 168.63.129.16? », *Microsoft Learn*. [En ligne]. Disponible : https://learn.microsoft.com/azure/virtual-network/what-is-ip-address-168-63-129-16
+
+[17] HowtoForge, « Using fail2ban on Debian 12 ». [En ligne]. Disponible : https://www.howtoforge.com/using-fail2ban-on-debian-12/
+
+[18] fail2ban, « fail2ban does not start on some debian/ubuntu systems – backend should probably be set to systemd », issue #3292, *GitHub*. [En ligne]. Disponible : https://github.com/fail2ban/fail2ban/issues/3292
+
+[19] Debian, « PostgreSql », *Debian Wiki*. [En ligne]. Disponible : https://wiki.debian.org/PostgreSql
+
+[20] IONOS, « How to install PostgreSQL on Debian 13 », *Digital Guide*. [En ligne]. Disponible : https://www.ionos.com/digitalguide/server/configuration/how-to-install-postgresql-on-debian-13/
+
+[21] F5 NGINX, « NGINX Reverse Proxy », *NGINX Documentation*. [En ligne]. Disponible : https://docs.nginx.com/nginx/admin-guide/web-server/reverse-proxy/
+
+[22] DigitalOcean, « How To Configure Nginx as a Reverse Proxy ». [En ligne]. Disponible : https://www.digitalocean.com/community/tutorials/how-to-configure-nginx-as-a-reverse-proxy
+
+[23] DigitalOcean, « How To Secure Nginx with Let's Encrypt on Debian 11 ». [En ligne]. Disponible : https://www.digitalocean.com/community/tutorials/how-to-secure-nginx-with-let-s-encrypt-on-debian-11
+
+[24] Spring, « Installing Spring Boot Applications », *Spring Boot Reference Documentation*. [En ligne]. Disponible : https://docs.spring.io/spring-boot/how-to/deployment/installing.html
+
+[25] S. Willison, « Enabling a user to execute a specific command as root without a password », *TIL*. [En ligne]. Disponible : https://til.simonwillison.net/linux/allow-sudo-without-password-specific-command
+
+[26] OpenBSD, « sshd(8) – AUTHORIZED_KEYS FILE FORMAT », *OpenBSD manual pages*. [En ligne]. Disponible : https://man.openbsd.org/sshd
+
+[27] Microsoft, « Create network security group rules », *Microsoft Learn*. [En ligne]. Disponible : https://learn.microsoft.com/training/modules/configure-network-security-groups/5-create-network-security-groups-rules
