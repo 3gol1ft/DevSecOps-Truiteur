@@ -1,15 +1,19 @@
 # Configuration du serveur de production – Truitteur
 
-Groupe « Les 4 vulnérabilités » – Debian 12 sur Azure (`truitteur.francecentral.cloudapp.azure.com`)
+Debian 12 – `truitteur.francecentral.cloudapp.azure.com`
 
-## Paquets installés
+## 1. Installation
 ```bash
-sudo apt update && sudo apt full-upgrade -y
-sudo apt install -y unattended-upgrades iptables iptables-persistent openjdk-17-jre-headless postgresql-15 nginx certbot python3-certbot-nginx fail2ban python3-systemd
+sudo apt update
+sudo apt upgrade -y
+sudo apt install -y unattended-upgrades iptables iptables-persistent fail2ban python3-systemd
+sudo apt install -y openjdk-17-jre-headless postgresql-15 nginx certbot python3-certbot-nginx
 ```
 
-## SSH
-`/etc/ssh/sshd_config.d/00-hardening.conf`
+## 2. SSH
+```bash
+sudo nano /etc/ssh/sshd_config.d/00-hardening.conf
+```
 ```
 PermitRootLogin no
 PasswordAuthentication no
@@ -17,18 +21,22 @@ PubkeyAuthentication yes
 AllowUsers lucien deploy
 ```
 ```bash
-sudo sshd -t && sudo systemctl reload ssh
+sudo systemctl restart ssh
 ```
 
-## Mises à jour automatiques
-`/etc/apt/apt.conf.d/20auto-upgrades`
+## 3. Mises à jour automatiques
+```bash
+sudo nano /etc/apt/apt.conf.d/20auto-upgrades
+```
 ```
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 ```
 
-## Pare-feu iptables
-`/etc/iptables/rules.v4`
+## 4. Pare-feu iptables
+```bash
+sudo nano /etc/iptables/rules.v4
+```
 ```
 *filter
 :INPUT DROP [0:0]
@@ -51,7 +59,9 @@ APT::Periodic::Unattended-Upgrade "1";
 -A INPUT -m limit --limit 5/min -j LOG --log-prefix "IPT-DROP: "
 COMMIT
 ```
-`/etc/iptables/rules.v6`
+```bash
+sudo nano /etc/iptables/rules.v6
+```
 ```
 *filter
 :INPUT DROP [0:0]
@@ -62,13 +72,16 @@ COMMIT
 COMMIT
 ```
 ```bash
-sudo iptables-apply -t 120 /etc/iptables/rules.v4
+sudo iptables-restore < /etc/iptables/rules.v4
 sudo ip6tables-restore < /etc/iptables/rules.v6
+sudo netfilter-persistent save
 ```
 
-## fail2ban
-`/etc/fail2ban/jail.local`
-```ini
+## 5. fail2ban
+```bash
+sudo nano /etc/fail2ban/jail.local
+```
+```
 [sshd]
 enabled = true
 backend = systemd
@@ -79,24 +92,36 @@ bantime = 1h
 sudo systemctl restart fail2ban
 ```
 
-## PostgreSQL et compte de l'application
+## 6. PostgreSQL
 ```bash
-sudo useradd --system --home-dir /opt/truitteur --create-home --shell /usr/sbin/nologin truitteur
-DBPASS=$(openssl rand -base64 24)
-sudo -u postgres psql -c "CREATE ROLE truitteur LOGIN PASSWORD '$DBPASS';"
-sudo -u postgres psql -c "CREATE DATABASE truitteur OWNER truitteur;"
-sudo install -d -m 750 -o root -g truitteur /etc/truitteur
-printf 'SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:5432/truitteur\nSPRING_DATASOURCE_USERNAME=truitteur\nSPRING_DATASOURCE_PASSWORD=%s\n' "$DBPASS" | sudo tee /etc/truitteur/truitteur.env > /dev/null
-sudo chown root:truitteur /etc/truitteur/truitteur.env && sudo chmod 640 /etc/truitteur/truitteur.env
-unset DBPASS
+sudo useradd -r -m -d /opt/truitteur -s /usr/sbin/nologin truitteur
+sudo -u postgres psql
+```
+```sql
+CREATE USER truitteur WITH PASSWORD '********';
+CREATE DATABASE truitteur OWNER truitteur;
+\q
+```
+```bash
+sudo mkdir /etc/truitteur
+sudo nano /etc/truitteur/truitteur.env
+```
+```
+SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:5432/truitteur
+SPRING_DATASOURCE_USERNAME=truitteur
+SPRING_DATASOURCE_PASSWORD=********
+```
+```bash
+sudo chown root:truitteur /etc/truitteur/truitteur.env
+sudo chmod 640 /etc/truitteur/truitteur.env
 ```
 
-## nginx (reverse proxy et HTTPS)
+## 7. nginx et HTTPS
 ```bash
 sudo certbot certonly --nginx -d truitteur.francecentral.cloudapp.azure.com
-sudo sed -i 's/# server_tokens off;/server_tokens off;/' /etc/nginx/nginx.conf
+sudo nano /etc/nginx/nginx.conf      # décommenter la ligne : server_tokens off;
+sudo nano /etc/nginx/sites-available/truitteur
 ```
-`/etc/nginx/sites-available/truitteur`
 ```nginx
 server {
     listen 80;
@@ -124,13 +149,16 @@ server {
 }
 ```
 ```bash
-sudo ln -s /etc/nginx/sites-available/truitteur /etc/nginx/sites-enabled/truitteur
-sudo rm -f /etc/nginx/sites-enabled/default
-sudo nginx -t && sudo systemctl reload nginx
+sudo ln -s /etc/nginx/sites-available/truitteur /etc/nginx/sites-enabled/
+sudo rm /etc/nginx/sites-enabled/default
+sudo nginx -t
+sudo systemctl reload nginx
 ```
 
-## Service systemd
-`/etc/systemd/system/truitteur.service`
+## 8. Service systemd
+```bash
+sudo nano /etc/systemd/system/truitteur.service
+```
 ```ini
 [Unit]
 Description=Truitteur (application Spring Boot)
@@ -157,31 +185,34 @@ ProtectHome=true
 WantedBy=multi-user.target
 ```
 ```bash
-sudo systemctl daemon-reload && sudo systemctl enable truitteur
+sudo systemctl daemon-reload
+sudo systemctl enable truitteur
 ```
 
-## Compte de déploiement (Jenkins)
+## 9. Compte de déploiement (Jenkins)
 ```bash
-sudo adduser --disabled-password --gecos "" deploy
-sudo chown deploy:truitteur /opt/truitteur && sudo chmod 750 /opt/truitteur
-sudo install -d -m 700 -o deploy -g deploy /home/deploy/.ssh
+sudo useradd -m -s /bin/bash deploy
+sudo chown deploy:truitteur /opt/truitteur
+sudo chmod 750 /opt/truitteur
+sudo mkdir /home/deploy/.ssh
+sudo nano /home/deploy/.ssh/authorized_keys
 ```
-`/home/deploy/.ssh/authorized_keys` (600)
 ```
 from="51.103.122.112",restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINBOi3xQZExKy/bC08OAOC9bIjlZqkqRxn9kbStgYZ6H jenkins-truitteur
 ```
-`/etc/sudoers.d/deploy` (440)
+```bash
+sudo chown -R deploy:deploy /home/deploy/.ssh
+sudo chmod 700 /home/deploy/.ssh
+sudo chmod 600 /home/deploy/.ssh/authorized_keys
+sudo visudo -f /etc/sudoers.d/deploy
+```
 ```
 deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart truitteur
 ```
-```bash
-sudo visudo -cf /etc/sudoers.d/deploy
-```
 
-## Pare-feu Azure (NSG) – règles entrantes
-| Priorité | Nom | Port | Source |
-|----------|-----|------|--------|
-| 1000 | default-allow-ssh | 22/TCP | Tous |
-| 1010 | Allow-HTTP | 80/TCP | Tous |
-| 1020 | Allow-HTTPS | 443/TCP | Tous |
-| 65500 | DenyAllInBound | Tous | Tous |
+## 10. Pare-feu Azure (NSG)
+| Nom | Port | Source |
+|-----|------|--------|
+| default-allow-ssh | 22 | Tous |
+| Allow-HTTP | 80 | Tous |
+| Allow-HTTPS | 443 | Tous |
