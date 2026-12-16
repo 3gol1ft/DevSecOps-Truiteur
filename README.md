@@ -30,7 +30,7 @@ Tout le monde doit comprendre l'ensemble du projet (QCM final et rapport commun)
 | `prod` | Production | SSH, iptables, JRE 17, PostgreSQL 15, nginx (reverse proxy), service systemd |
 | `cicd` | Intégration / livraison continue | SSH, iptables, Jenkins, SonarQube, Nexus 3, Maven, JDK 17, git, nginx (reverse proxy) |
 
-Hébergement : Azure for Students (une VM par compte étudiant), Debian 12 x86_64. Détails et justification : voir l'étape 0.
+Hébergement : Azure for Students (une VM par compte étudiant), Debian 12. Détails : voir l'étape 0.
 
 _Schéma d'architecture à ajouter._
 
@@ -52,7 +52,7 @@ _Schéma d'architecture à ajouter._
 |-------|--------|-------------|
 | SSH | Validé (prod et CI/CD) | Lucien · Ayoub |
 | Iptables | Validé (prod et CI/CD) | Lucien · Ayoub |
-| Prod | En cours (services installés, application à déployer) | Lucien |
+| Prod | En cours (SSH, iptables, Java 17 et PostgreSQL 15 faits ; nginx, HTTPS, service systemd et compte de déploiement à documenter) | Lucien |
 | Serveur CI/CD | En cours (SSH, pare-feu, Java, Jenkins, nginx/HTTPS, SonarQube et Nexus faits et reliés à Jenkins ; pipeline à écrire) | Ayoub |
 | Jenkins | En cours (installé et accessible en HTTPS ; plugin SonarQube, serveur SonarQube et accès Nexus configurés ; pipeline à écrire) | Ayoub |
 | Sonar | En cours (installé et accessible en HTTPS sous /sonar, mot de passe admin changé, jeton d'analyse créé et relié à Jenkins ; projet à créer) | Ayoub |
@@ -65,85 +65,63 @@ Statuts possibles : À faire · Commencé · En cours · À faire vérifier · V
 
 ## Journal de bord
 
-### Étape 0 – Choix de l'hébergement et du système
-
-**Statut : VM de production créée (Azure, France Central). VM CI/CD créée et connexion SSH testée.**
+### Étape 0 – Hébergement et système
 
 #### Ce dont on a besoin
 Deux serveurs Linux sans interface graphique, accessibles depuis Internet :
 
-| VM | Rôle | Taille visée | Hébergée sur le compte de |
-|----|------|--------------|---------------------------|
-| `truitteur-prod` | Production | 2 vCPU, 8 Go de RAM (Standard_D2as_v7, Spot), disque 64 Go SSD Standard | Lucien |
-| `truitteur-cicd` | CI/CD (Jenkins, SonarQube, Nexus) | 2 vCPU, 16 Go de RAM (Standard_E2as_v7, Spot), disque 64 Go | Ayoub |
+| VM | Rôle | Taille | Compte Azure |
+|----|------|--------|--------------|
+| `truitteur-prod` | Production | 2 vCPU, 8 Go de RAM (Standard_D2as_v7), disque 64 Go | Lucien |
+| `truitteur-cicd` | CI/CD (Jenkins, SonarQube, Nexus) | 2 vCPU, 16 Go de RAM (Standard_E2as_v7), disque 64 Go | Ayoub |
 
-La VM CI/CD a besoin de plus de mémoire : SonarQube et Nexus consomment chacun 2 à 4 Go.
+La VM CI/CD a plus de mémoire, car SonarQube et Nexus en consomment beaucoup.
 
-#### Première tentative : Oracle Cloud (abandonnée)
-Oracle Cloud Infrastructure (OCI) est le cloud public d'Oracle, en mode *IaaS* (on loue des VM, du stockage et du réseau, et on gère nous-mêmes le système). Son offre *Always Free* était la plus généreuse : 4 cœurs ARM, 24 Go de RAM et 200 Go de disque gratuits sans limite de durée [1].
-
-Ce que nous avons fait :
-1. Création du compte (région France Central – Paris), possible sans carte bancaire grâce à l'adresse e-mail de l'école ;
-2. Import de l'image officielle Debian 12 *genericcloud arm64* (Debian n'est pas dans les images de base d'Oracle) : dépôt dans un *bucket* Object Storage, puis import en image personnalisée, en passant le firmware en **UEFI_64** (obligatoire pour les processeurs ARM) ;
-3. Création du réseau avec l'assistant VCN (*VCN with Internet Connectivity*) : le formulaire de création de VM ne permettait pas d'attribuer une IP publique sur un subnet créé à la volée ;
-4. Création de la VM : **échec « Out of capacity »**. La région Paris (un seul *availability domain*) n'avait plus de processeurs ARM gratuits disponibles.
-
-![Console Oracle Cloud](captures/01-oracle-console-accueil.png)
-![Image Debian déposée dans le bucket](captures/02-oracle-bucket-image-debian.png)
-![Image personnalisée en UEFI_64](captures/03-oracle-image-debian-uefi.png)
-![Réseau virtuel créé](captures/04-oracle-vcn.png)
-![Erreur de capacité à la création de la VM](captures/05-oracle-erreur-out-of-capacity.png)
-
-Pour débloquer la situation, Oracle propose de passer le compte en *Pay As You Go* (comptes prioritaires sur la capacité). Nous l'avons écarté : cela demande une carte bancaire avec une pré-autorisation de 100 $ [4], et Oracle ne permet pas de plafonner les dépenses (les budgets envoient seulement des alertes). Le compte Oracle est conservé, il ne coûte rien.
-
-#### Choix retenu : Azure for Students
+#### Pourquoi Azure for Students
 | Plateforme | Offre | Limites pour notre projet |
 |------------|-------|---------------------------|
-| **Azure for Students** | 100 $ de crédits par étudiant sur 12 mois, **sans carte bancaire** [3] | Crédits limités : il faut éteindre les VM quand on ne travaille pas |
-| Oracle Cloud (Always Free) | 4 OCPU ARM + 24 Go + 200 Go, gratuit sans limite de durée [1] | Pas de capacité disponible à Paris ; déblocage payant |
-| AWS / Google Cloud | Petites VM gratuites (≈1 Go de RAM) | Insuffisant, carte bancaire obligatoire |
-| DigitalOcean (GitHub Student Pack) | Offre étudiante arrêtée en juillet 2026 | Plus disponible |
+| **Azure for Students** | 100 $ de crédits par étudiant sur 12 mois, **sans carte bancaire** [1] | Crédits limités : il faut éteindre les VM quand on ne travaille pas |
+| AWS / Google Cloud | Petites VM gratuites (≈1 Go de RAM) | Trop petit pour Jenkins + SonarQube + Nexus, carte bancaire obligatoire |
 
-Pourquoi Azure for Students :
-- **Aucun risque de facturation** : sans carte bancaire, l'abonnement est simplement désactivé quand les crédits sont épuisés [3] ;
-- **Disponible immédiatement**, sans problème de capacité ;
-- **Processeurs x86** : aucun doute de compatibilité pour SonarQube et Nexus ;
-- **Une VM par compte** : la prod est sur le compte de Lucien et la CI/CD sur celui d'Ayoub, soit 200 $ de crédits au total (Steven et Lucas gardent leurs 100 $ en réserve).
+- **Aucun risque de facturation** : sans carte bancaire, l'abonnement est simplement désactivé quand les crédits sont épuisés [1] ;
+- **Une VM par compte** : la prod est sur le compte de Lucien et la CI/CD sur celui d'Ayoub ;
+- Les VM sont **arrêtées depuis le portail** à la fin de chaque séance (état « Arrêté (libéré) » : le calcul n'est plus facturé), et un **arrêt automatique** est programmé chaque soir à 23 h.
 
-Gestion des crédits (≈0,094 $/h pour une B2ms et ≈0,19 $/h pour une B4ms à France Central [5]) :
-- les VM sont **arrêtées (désallouées) quand on ne travaille pas** : le calcul n'est alors plus facturé, seul le disque l'est ;
-- un **arrêt automatique** est programmé chaque soir ;
-- estimation pour ~100 h d'utilisation : ≈10 $ (prod) et ≈20 $ (CI/CD), disques compris.
+#### Les contraintes des abonnements étudiants
+- Les déploiements sont limités à **5 régions** (stratégie Azure *Allowed resource deployment regions*) : nous avons choisi **France Central** ;
+- Le quota est de 6 cœurs par région, plus 3 cœurs pour les VM **Spot** ;
+- Les seules tailles de VM disponibles (génération v7) ont un quota standard de 0.
 
-#### Les contraintes des abonnements Azure for Students
-La création de la VM a demandé plusieurs essais. Nous avons analysé l'abonnement avec Azure Cloud Shell (Azure CLI) :
+Nous utilisons donc des **VM Spot** : elles utilisent la capacité inutilisée d'Azure, à prix réduit, et passent par le quota Spot. Azure peut reprendre une VM Spot s'il a besoin de la place : avec la politique *Deallocate*, elle est seulement arrêtée et son disque est conservé, il suffit de la redémarrer.
 
-1. **Régions autorisées** : une stratégie Azure (*Allowed resource deployment regions*) limite les déploiements à 5 régions : Austria East, Denmark East, Norway East, France Central et Germany West Central ;
-2. **Quota global** : 6 cœurs par région (`cores`), plus 3 cœurs pour les VM Spot (`lowPriorityCores`) ;
-3. **Blocage croisé** :
-   - les familles qui ont un quota (B, Bsv2, Dv3, Dv4, Ev3…) sont marquées `NotAvailableForSubscription` dans toutes les régions autorisées ;
-   - les familles réellement disponibles (dernière génération **v7**) ont un quota standard de **0**.
+#### Création de la VM de production
+La VM a été créée depuis Azure Cloud Shell :
+```bash
+az group create -n rg-truitteur-francecentral -l francecentral
+az vm create -g rg-truitteur-francecentral -n truitteur-prod -l francecentral \
+  --image Debian:debian-12:12-gen2:latest --size Standard_D2as_v7 \
+  --priority Spot --eviction-policy Deallocate --max-price -1 \
+  --admin-username lucien --ssh-key-values "<clé publique>" \
+  --os-disk-size-gb 64 --storage-sku StandardSSD_LRS --nsg-rule SSH
+az vm auto-shutdown -g rg-truitteur-francecentral -n truitteur-prod --time 2200
+```
+- La connexion se fait **uniquement par clé SSH** (ed25519 protégée par une passphrase) : aucun mot de passe n'est défini ;
+- `--nsg-rule SSH` crée le pare-feu Azure de la VM (NSG) avec seulement le port 22 ouvert ;
+- `--time 2200` : arrêt automatique à 22 h UTC, soit 23 h à Paris.
 
-Impossible donc de créer une VM « classique ». La solution retenue est une **VM Spot** : elle utilise la capacité inutilisée d'Azure, à prix fortement réduit, et consomme le quota Spot (3 cœurs) au lieu du quota de la famille.
-
-| Paramètre | Valeur |
-|-----------|--------|
-| Taille | `Standard_D2as_v7` (2 vCPU AMD, 8 Go) |
-| Région | France Central |
-| Image | Debian 12 Gen2 (`Debian:debian-12:12-gen2:latest`) |
-| Disque | 64 Go, SSD Standard |
-| Priorité | Spot, prix max = prix normal (`--max-price -1`), éviction = *Deallocate* |
-| Accès | Clé SSH uniquement (utilisateur `lucien`), port 22 ouvert dans le NSG |
-| Arrêt automatique | 23h (heure de Paris), notification par e-mail |
-
-Conséquence à connaître : Azure peut **reprendre une VM Spot** s'il a besoin de la capacité. Avec la politique *Deallocate*, la VM est seulement arrêtée et son disque est conservé : il suffit de la redémarrer. Pour un projet de cours, ce risque est acceptable.
-
-Vérification après création (connexion SSH avec la clé, puis `cat /etc/os-release && free -h && df -h /`) : Debian 12 (bookworm), 7,8 Gio de RAM, disque NVMe de 63 Go.
+Vérification :
+```
+prod$ cat /etc/os-release && free -h && df -h /
+PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"
+               total        used        free
+Mem:           7.8Gi       404Mi       7.4Gi
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/nvme0n1p1   63G  700M   60G   2% /
+```
 
 ![VM truitteur-prod dans le portail Azure](captures/06-azure-vm-prod.png)
-![Vérification de la VM en SSH](captures/07-ssh-prod-verification.png)
 
-Le script [`prod/creer-vm-azure.sh`](prod/creer-vm-azure.sh) permet de recréer la VM à l'identique.
+Script : [`prod/creer-vm-azure.sh`](prod/creer-vm-azure.sh).
 
 #### Création de la VM CI/CD
 
@@ -155,429 +133,212 @@ J’ai configuré l’accès par clé SSH et limité le port 22 à mon adresse I
 
 La prochaine étape sera de vérifier les réglages SSH sur Debian, puis de configurer iptables.
 
-#### Pourquoi Debian 12 ?
-- **Les versions demandées par le sujet sont dans les dépôts officiels** : Debian 12 fournit directement OpenJDK 17 et PostgreSQL 15. Debian 13 fournit des versions plus récentes (Java 21, PostgreSQL 17) et nous obligerait à ajouter des dépôts tiers, ce qui élargit la chaîne de confiance ;
-- **Toujours maintenue** : le support standard de Debian 12 s'est terminé en juillet 2026, mais elle reçoit les correctifs de sécurité de l'équipe LTS jusqu'au 30 juin 2028 [2]. Cela couvre largement la durée du projet ;
-- **Distribution stable et répandue** sur les serveurs, publiée officiellement par Debian sur Azure.
+#### Pourquoi Debian 12, sans interface graphique
+- Debian 12 fournit directement **OpenJDK 17** et **PostgreSQL 15**, les versions demandées par le sujet, sans dépôt externe ;
+- Elle reçoit les correctifs de sécurité jusqu'au 30 juin 2028 (support LTS) [1] ;
+- Sans interface graphique : moins de paquets, donc moins de failles possibles, et tout se fait en SSH.
 
-#### Pourquoi sans interface graphique ?
-- **Surface d'attaque réduite** : moins de paquets installés, donc moins de failles potentielles et moins de mises à jour ;
-- **Moins de ressources consommées**, laissées aux services du projet ;
-- **Administration uniquement par SSH**, ce qui est la norme pour un serveur et permet de tout scripter (réinstallation rapide).
+### Étape 1 – Accès SSH (serveur de production)
 
-### Étape 1 – Sécurisation de l'accès SSH (serveur de production)
+**Ce que demande le sujet :** pas d'accès au compte root, pas de mot de passe, connexion par clé SSH.
 
-**Statut : validé sur `truitteur-prod`.**
+#### Configuration
+Plutôt que de modifier `/etc/ssh/sshd_config`, nous avons ajouté nos réglages dans un fichier à part, lu en premier :
 
-#### Objectif
-Le sujet demande « une connexion SSH configurée de manière sécurisée (pas d'accès au compte root, interdiction d'utiliser un mot de passe, connexion par clé SSH…) ». SSH est la seule porte d'administration du serveur : c'est la première chose qu'un attaquant essaie de forcer (bruteforce de mots de passe, connexion en root).
+`/etc/ssh/sshd_config.d/00-hardening.conf`
+```
+PermitRootLogin no
+PasswordAuthentication no
+PubkeyAuthentication yes
+AllowUsers lucien deploy
+```
+| Ligne | Rôle |
+|-------|------|
+| `PermitRootLogin no` | Personne ne peut se connecter directement en root : on se connecte avec son compte, puis on utilise `sudo` |
+| `PasswordAuthentication no` | Les mots de passe sont refusés : impossible de deviner un mot de passe par force brute |
+| `PubkeyAuthentication yes` | Seule la connexion par clé SSH est acceptée |
+| `AllowUsers lucien deploy` | Seuls ces deux comptes peuvent se connecter (`deploy` sert aux livraisons depuis Jenkins) |
 
-#### Ce que nous avons mis en place
-| Mesure | Pourquoi |
-|--------|----------|
-| Clé SSH **ed25519 protégée par passphrase** | Algorithme moderne. La clé seule ne suffit pas : en cas de vol du fichier, il faut aussi la passphrase |
-| `PermitRootLogin no` | root existe sur toutes les machines : c'est le premier compte visé. On se connecte avec un utilisateur nominatif puis `sudo` (traçabilité) |
-| `PasswordAuthentication no`, `KbdInteractiveAuthentication no`, `AuthenticationMethods publickey` | Rend le bruteforce de mots de passe impossible |
-| `AllowUsers lucien` | Liste blanche des comptes autorisés (le compte de déploiement sera ajouté plus tard) |
-| `MaxAuthTries 3`, `LoginGraceTime 30`, `MaxStartups 10:30:60` | Limite les tentatives et les connexions non authentifiées simultanées |
-| `X11Forwarding`, `AllowAgentForwarding`, `AllowTcpForwarding`, `PermitTunnel` à `no` | Fonctions inutiles sur un serveur : elles pourraient servir de rebond à un attaquant |
-| `ClientAliveInterval 300` + `ClientAliveCountMax 2` | Coupe les sessions abandonnées après 10 minutes |
-| **fail2ban** (jail `sshd`) | Bannit pendant 1 h une IP qui échoue 5 fois en 10 min |
-| **unattended-upgrades** | Installe automatiquement les correctifs de sécurité Debian chaque jour |
-
-Nous n'avons pas modifié `/etc/ssh/sshd_config` : la configuration est dans un fichier séparé, `/etc/ssh/sshd_config.d/00-hardening.conf`. Avec OpenSSH, la **première** valeur lue l'emporte, et le préfixe `00-` garantit que nos réglages passent avant ceux d'Azure/cloud-init (`50-cloud-init.conf`).
-
-Sur Debian 12, les journaux d'authentification ne sont plus dans `/var/log/auth.log` mais dans *journald* : fail2ban doit donc utiliser `backend = systemd` (et le paquet `python3-systemd`).
-
-#### Fichiers
-- [`prod/ssh/00-hardening.conf`](prod/ssh/00-hardening.conf) → `/etc/ssh/sshd_config.d/00-hardening.conf`
-- [`prod/fail2ban/jail.local`](prod/fail2ban/jail.local) → `/etc/fail2ban/jail.local`
-- [`prod/apt/20auto-upgrades`](prod/apt/20auto-upgrades) → `/etc/apt/apt.conf.d/20auto-upgrades`
-- [`prod/setup-prod.sh`](prod/setup-prod.sh) : réapplique toute l'étape sur une VM neuve
-
-#### Méthode et précautions
-1. Vérification de la syntaxe avant application : `sudo sshd -t && sudo systemctl reload ssh` (`reload` ne coupe pas les sessions ouvertes) ;
-2. Une **session SSH gardée ouverte** pendant les tests, pour ne pas perdre l'accès en cas d'erreur ;
-3. Raccourci côté poste client dans `~/.ssh/config` (`Host prod`) : la connexion se fait avec `ssh prod`.
-
-#### Ajout d'un second poste d'administration (une clé par poste)
-Pour administrer la prod depuis un autre ordinateur (Fedora), nous n'avons **pas copié la clé privée** existante : une nouvelle paire de clés a été générée sur ce poste (`ssh-keygen -t ed25519 -C "lucien-fedora"`, avec passphrase), et seule la **clé publique** a été ajoutée à la VM.
-
-Comme la VM n'accepte que les clés déjà enregistrées, l'ajout s'est fait **sans SSH**, depuis le portail Azure : *VM → Opérations → Exécuter une commande → RunShellScript*. Cette fonction passe par l'agent Azure (d'où l'importance de l'avoir autorisé dans iptables, voir étape 2) :
+Application :
 ```bash
-echo 'ssh-ed25519 AAAA... lucien-fedora' >> /home/lucien/.ssh/authorized_keys
+sudo sshd -t && sudo systemctl reload ssh
+```
+`sshd -t` vérifie la syntaxe avant d'appliquer, et `reload` ne coupe pas les sessions ouvertes. Pendant les tests, nous avons gardé une session ouverte pour ne pas perdre l'accès en cas d'erreur.
+
+Côté poste, un raccourci dans `~/.ssh/config` permet de se connecter avec `ssh prod` :
+```
+Host prod
+    HostName 20.43.58.60
+    User lucien
+    IdentityFile ~/.ssh/truitteur
 ```
 
-![Ajout de la clé via « Exécuter une commande »](captures/26-azure-run-command-ajout-cle-fedora.png)
-
-Vérification depuis le nouveau poste : `ssh prod` fonctionne, et le fichier `authorized_keys` contient bien les deux clés :
-```
-lucien@truitteur-prod:~$ awk '{print NR": "$1" ... "$NF}' ~/.ssh/authorized_keys
-1: ssh-ed25519 ... lucien-truitteur
-2: ssh-ed25519 ... lucien-fedora
-```
-
-Pourquoi une clé par poste :
-- une clé privée ne quitte jamais la machine où elle a été créée (pas de copie par clé USB, mail ou cloud) ;
-- si un poste est perdu ou compromis, on supprime **uniquement sa ligne** dans `authorized_keys`, sans toucher aux autres accès ;
-- le commentaire de chaque clé (`lucien-truitteur`, `lucien-fedora`) indique à quel poste elle appartient.
-
-#### Tests de validation
-| Test (depuis le poste client) | Résultat attendu | Résultat |
-|-------------------------------|------------------|----------|
-| `ssh prod` (clé + passphrase) | Connexion | ✅ Connexion |
-| `ssh -o PubkeyAuthentication=no prod` (mot de passe) | Refus | ✅ `Permission denied (publickey)` |
-| `ssh -i ~/.ssh/truitteur root@<IP>` | Refus | ✅ `Permission denied (publickey)` |
-| `sudo fail2ban-client status sshd` | Jail active | ✅ Jail `sshd` active, filtre journald |
-| `sudo unattended-upgrades --dry-run --debug` | Pas d'erreur | ✅ Exécution sans erreur, aucun paquet en attente |
+#### Tests
+| Test (depuis le poste) | Résultat attendu | Résultat |
+|------------------------|------------------|----------|
+| `ssh prod` (clé + passphrase) | Connexion | ✅ |
+| `ssh -o PubkeyAuthentication=no prod` | Refus | ✅ `Permission denied (publickey)` |
+| `ssh root@20.43.58.60` | Refus | ✅ `Permission denied (publickey)` |
 
 ![Connexion par mot de passe refusée](captures/08-ssh-test-mot-de-passe-refuse.png)
 ![Connexion root refusée](captures/09-ssh-test-root-refuse.png)
 
-Configuration **effectivement appliquée** par le serveur (`sshd -T` affiche la configuration finale après lecture de tous les fichiers) et état de fail2ban :
-
-![Configuration SSH effective et jail fail2ban](captures/10-ssh-config-effective-fail2ban.png)
-
-<details>
-<summary>Sortie de l'installation de fail2ban et unattended-upgrades</summary>
-
+#### Une clé par poste
+Pour travailler depuis un second ordinateur, nous n'avons pas copié la clé privée : une nouvelle clé a été créée sur ce poste, et seule sa partie publique a été ajoutée à la VM. Sans accès SSH depuis ce poste, l'ajout s'est fait depuis le portail Azure (*VM → Opérations → Exécuter une commande*) :
+```bash
+echo 'ssh-ed25519 AAAA... lucien-fedora' >> /home/lucien/.ssh/authorized_keys
 ```
-lucien@truitteur-prod:~$ sudo systemctl enable --now fail2ban
-Synchronizing state of fail2ban.service with SysV service script with /lib/systemd/systemd-sysv-install.
-Executing: /lib/systemd/systemd-sysv-install enable fail2ban
-lucien@truitteur-prod:~$ sudo systemctl restart fail2ban
-lucien@truitteur-prod:~$ sudo fail2ban-client status sshd
-Status for the jail: sshd
-|- Filter
-|  |- Currently failed: 0
-|  |- Total failed:     0
-|  `- Journal matches:  _SYSTEMD_UNIT=sshd.service + _COMM=sshd
-`- Actions
-   |- Currently banned: 0
-   |- Total banned:     0
-   `- Banned IP list:
-lucien@truitteur-prod:~$ sudo apt install -y unattended-upgrades apt-listchanges
-unattended-upgrades is already the newest version (2.9.1+nmu3).
-apt-listchanges is already the newest version (3.24).
-lucien@truitteur-prod:~$ sudo unattended-upgrades --dry-run --debug 2>&1 | tail -5
-fetch.run() result: 0
-Packages blacklist due to conffile prompts: []
-No packages found that can be upgraded unattended and no pending auto-removals
-The list of kept packages can't be calculated in dry-run mode.
-```
-</details>
+Si un poste est perdu, il suffit de supprimer sa ligne dans `authorized_keys`.
 
-#### Problème rencontré
-Des avertissements `perl: warning: Setting locale failed` apparaissent lors des commandes `apt`/`systemctl`. Cause : le client SSH transmet ses variables de langue (`LC_TIME=fr_FR.UTF-8`…) alors que la locale française n'est pas installée sur le serveur. Sans conséquence ; correction possible en générant la locale `fr_FR.UTF-8` sur le serveur.
+![Ajout de la clé via « Exécuter une commande »](captures/26-azure-run-command-ajout-cle-fedora.png)
+
+#### Mises à jour de sécurité automatiques
+```bash
+sudo apt install -y unattended-upgrades
+```
+`/etc/apt/apt.conf.d/20auto-upgrades`
+```
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+```
+Les correctifs de sécurité Debian sont installés automatiquement chaque jour.
+
+Fichiers : [`prod/ssh/00-hardening.conf`](prod/ssh/00-hardening.conf), [`prod/apt/20auto-upgrades`](prod/apt/20auto-upgrades).
 
 ### Étape 2 – Pare-feu iptables (serveur de production)
 
-**Statut : validé sur `truitteur-prod`.**
+**Ce que demande le sujet :** un pare-feu le moins permissif possible : tout en DROP, et on n'autorise en entrée et en sortie que ce dont on a besoin.
 
-#### Objectif
-Le sujet demande « un pare-feu iptables le moins permissif possible (tout en DROP et on n'autorise en entrée et sortie que ce dont on a besoin) ». Filtrer aussi la **sortie** limite ce qu'un attaquant peut faire s'il compromet l'application : impossible d'ouvrir un *reverse shell* vers un port arbitraire, d'exfiltrer des données en SSH ou de rebondir vers d'autres machines.
-
-#### Politique retenue
-| Sens | Autorisé | Justification |
-|------|----------|---------------|
-| Entrée | TCP 22 (SSH) | Administration ; déjà protégé par clé SSH + fail2ban |
-| Entrée | TCP 80 et 443 | Exposition de l'application via nginx (étape suivante) |
-| Sortie | TCP 80 et 443 | Mises à jour `apt` (les miroirs Debian n'ont pas d'IP fixe) |
-| Sortie | DNS (UDP/TCP 53) **uniquement vers 168.63.129.16** | Le résolveur DNS d'Azure : aucun autre serveur DNS n'est joignable (limite l'exfiltration par DNS) |
-| Sortie | UDP 123 | Synchronisation de l'heure (NTP) |
-| Sortie | ICMP *echo-request* | Ping de diagnostic (le ping **entrant** reste bloqué) |
-| Entrée/Sortie | DHCP (UDP 67/68), WireServer `168.63.129.16` (TCP 80, 32526), IMDS `169.254.169.254` (TCP 80) | **Services internes Azure** : sans eux, la VM ne renouvelle plus son adresse réseau et l'agent Azure ne fonctionne plus |
-| Entrée/Sortie | Interface `lo` | Communication locale : application ↔ PostgreSQL, nginx ↔ application |
-| Entrée/Sortie | État `ESTABLISHED,RELATED` | Réponses aux connexions autorisées (pare-feu à états, module `conntrack`) |
-| Entrée | État `INVALID` → DROP | Paquets incohérents (scans, paquets forgés) |
-| — | Tout le reste | **Journalisé** (5/min max, préfixes `IPT-DROP-IN` / `IPT-DROP-OUT`) puis **refusé** |
-
-IPv6 n'étant pas utilisé, sa politique est également DROP (seule la boucle locale est autorisée).
-
-Le piège des VM cloud : un pare-feu « tout en DROP » écrit pour un serveur physique bloque les services internes du fournisseur (DHCP, agent, DNS, métadonnées). La VM fonctionne quelques heures puis perd son réseau au renouvellement du bail DHCP. Nous avons donc identifié et autorisé explicitement ces services Azure.
-
-#### Défense en profondeur
-Deux pare-feu se superposent :
-1. le **NSG Azure** (Network Security Group), devant la VM : seuls les ports 22, 80 et 443 y sont ouverts (80 ajouté à l'étape 3, 443 à l'étape 4) ;
-2. **iptables** sur la VM, qui filtre aussi les flux sortants (le NSG ne s'en occupe pas par défaut).
-
-Si l'un est mal configuré, l'autre protège encore la machine.
-
-#### Méthode et précautions
-- Outils installés **avant** de bloquer la sortie (`iptables-persistent` pour recharger les règles au démarrage) ;
-- Règles écrites dans un fichier (`/etc/iptables/rules.v4`), chargées d'un bloc avec `iptables-restore` ;
-- Application avec **`iptables-apply -t 120`** : les règles sont annulées automatiquement si l'administrateur ne confirme pas sous 120 s qu'une **nouvelle** connexion SSH fonctionne. Cela évite de perdre l'accès à la VM en cas d'erreur ;
-- Redémarrage de fail2ban après le chargement, pour qu'il réinsère ses propres règles de bannissement.
-
-#### Fichiers
-- [`prod/iptables/rules.v4`](prod/iptables/rules.v4) → `/etc/iptables/rules.v4`
-- [`prod/iptables/rules.v6`](prod/iptables/rules.v6) → `/etc/iptables/rules.v6`
-- [`prod/setup-prod.sh`](prod/setup-prod.sh) : étape ajoutée au script de réinstallation
-
-#### Tests de validation
-| Test | Résultat attendu | Résultat |
-|------|------------------|----------|
-| Nouvelle connexion `ssh prod` pendant `iptables-apply` | Connexion | ✅ |
-| `sudo apt update` (DNS Azure + HTTPS sortant) | Fonctionne | ✅ `All packages are up to date.` |
-| `ping -c 2 1.1.1.1` | Répond | ✅ 0 % de perte |
-| Connexion sortante vers `1.1.1.1:22` | Bloquée | ✅ `SORTIE 22 BLOQUEE` |
-| Journaux noyau `IPT-DROP` | Paquets refusés tracés | ✅ (voir ci-dessous) |
-| Redémarrage de la VM (`sudo reboot`) | Règles rechargées automatiquement | ✅ `policy DROP`, `netfilter-persistent` et `fail2ban` actifs |
-| `nmap` depuis l'extérieur | Seul le 22 ouvert | ✅ 22 `open`, tout le reste `filtered` |
-
-Les ports 80 et 443 apparaissent `filtered` dans nmap : ils sont autorisés par iptables, mais encore fermés dans le NSG Azure et aucun service n'écoute derrière. Ils seront ouverts à l'étape nginx.
-
-![Scan nmap depuis l'extérieur](captures/11-iptables-nmap-externe.png)
-
-<details>
-<summary>Règles chargées (<code>iptables -L -n -v</code>) et sorties des tests</summary>
-
+#### Règles
+`/etc/iptables/rules.v4`
 ```
-lucien@truitteur-prod:~$ sudo iptables -L -n -v --line-numbers | head -40
-Chain INPUT (policy DROP 0 packets, 0 bytes)
-num   pkts bytes target     prot opt in     out     source               destination
-1        0     0 ACCEPT     0    --  lo     *       0.0.0.0/0            0.0.0.0/0
-2      138 23308 ACCEPT     0    --  *      *       0.0.0.0/0            0.0.0.0/0            ctstate RELATED,ESTABLISHED
-3        0     0 DROP       0    --  *      *       0.0.0.0/0            0.0.0.0/0            ctstate INVALID
-4        0     0 ACCEPT     17   --  *      *       0.0.0.0/0            0.0.0.0/0            udp spt:67 dpt:68
-5        0     0 ACCEPT     6    --  *      *       0.0.0.0/0            0.0.0.0/0            tcp dpt:22 ctstate NEW
-6        0     0 ACCEPT     6    --  *      *       0.0.0.0/0            0.0.0.0/0            multiport dports 80,443 ctstate NEW
-7        0     0 LOG_DROP_IN  0    --  *      *       0.0.0.0/0            0.0.0.0/0
+*filter
+# Tout est bloqué par défaut
+:INPUT DROP [0:0]
+:FORWARD DROP [0:0]
+:OUTPUT DROP [0:0]
 
-Chain FORWARD (policy DROP 0 packets, 0 bytes)
-num   pkts bytes target     prot opt in     out     source               destination
+# Trafic local et réponses aux connexions autorisées
+-A INPUT  -i lo -j ACCEPT
+-A OUTPUT -o lo -j ACCEPT
+-A INPUT  -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 
-Chain OUTPUT (policy DROP 0 packets, 0 bytes)
-num   pkts bytes target     prot opt in     out     source               destination
-1        0     0 ACCEPT     0    --  *      lo      0.0.0.0/0            0.0.0.0/0
-2      124 26929 ACCEPT     0    --  *      *       0.0.0.0/0            0.0.0.0/0            ctstate RELATED,ESTABLISHED
-3        0     0 ACCEPT     17   --  *      *       0.0.0.0/0            0.0.0.0/0            udp spt:68 dpt:67
-4       21  1260 ACCEPT     6    --  *      *       0.0.0.0/0            168.63.129.16        multiport dports 80,32526
-5        0     0 ACCEPT     17   --  *      *       0.0.0.0/0            168.63.129.16        udp dpt:53
-6        0     0 ACCEPT     6    --  *      *       0.0.0.0/0            168.63.129.16        tcp dpt:53
-7        1    60 ACCEPT     6    --  *      *       0.0.0.0/0            169.254.169.254      tcp dpt:80
-8        0     0 ACCEPT     6    --  *      *       0.0.0.0/0            0.0.0.0/0            multiport dports 80,443 ctstate NEW
-9        0     0 ACCEPT     17   --  *      *       0.0.0.0/0            0.0.0.0/0            udp dpt:123
-10       0     0 ACCEPT     1    --  *      *       0.0.0.0/0            0.0.0.0/0            icmptype 8
-11       0     0 LOG_DROP_OUT  0    --  *      *       0.0.0.0/0            0.0.0.0/0
+# Entrée : SSH, HTTP, HTTPS
+-A INPUT -p tcp --dport 22  -j ACCEPT
+-A INPUT -p tcp --dport 80  -j ACCEPT
+-A INPUT -p tcp --dport 443 -j ACCEPT
 
-Chain LOG_DROP_IN (1 references)
-num   pkts bytes target     prot opt in     out     source               destination
-1        0     0 LOG        0    --  *      *       0.0.0.0/0            0.0.0.0/0            limit: avg 5/min burst 5 LOG flags 0 level 4 prefix "IPT-DROP-IN: "
-2        0     0 DROP       0    --  *      *       0.0.0.0/0            0.0.0.0/0
+# Sortie : mises à jour (HTTP/HTTPS) et heure (NTP)
+-A OUTPUT -p tcp --dport 80  -j ACCEPT
+-A OUTPUT -p tcp --dport 443 -j ACCEPT
+-A OUTPUT -p udp --dport 123 -j ACCEPT
 
-Chain LOG_DROP_OUT (1 references)
-num   pkts bytes target     prot opt in     out     source               destination
-1        0     0 LOG        0    --  *      *       0.0.0.0/0            0.0.0.0/0            limit: avg 5/min burst 5 LOG flags 0 level 4 prefix "IPT-DROP-OUT: "
-2        0     0 DROP       0    --  *      *       0.0.0.0/0            0.0.0.0/0
-
-lucien@truitteur-prod:~$ sudo apt update 2>&1 | tail -2
-Reading state information...
-All packages are up to date.
-
-lucien@truitteur-prod:~$ ping -c 2 1.1.1.1
-64 bytes from 1.1.1.1: icmp_seq=1 ttl=54 time=3.85 ms
-64 bytes from 1.1.1.1: icmp_seq=2 ttl=54 time=2.55 ms
-2 packets transmitted, 2 received, 0% packet loss, time 1002ms
-
-lucien@truitteur-prod:~$ timeout 5 bash -c 'echo > /dev/tcp/1.1.1.1/22' && echo "SORTIE 22 OUVERTE (anormal)" || echo "SORTIE 22 BLOQUEE (normal)"
-SORTIE 22 BLOQUEE (normal)
-
-lucien@truitteur-prod:~$ sudo journalctl -k --since "5 min ago" | grep IPT-DROP | tail -3
-nov. 26 12:30:20 truitteur-prod kernel: IPT-DROP-OUT: IN= OUT=eth0 SRC=10.0.0.4 DST=1.1.1.1 LEN=60 ... PROTO=TCP SPT=47332 DPT=22 ... SYN
-nov. 26 12:30:21 truitteur-prod kernel: IPT-DROP-OUT: IN= OUT=eth0 SRC=10.0.0.4 DST=1.1.1.1 LEN=60 ... PROTO=TCP SPT=47332 DPT=22 ... SYN
-nov. 26 12:30:23 truitteur-prod kernel: IPT-DROP-OUT: IN= OUT=eth0 SRC=10.0.0.4 DST=1.1.1.1 LEN=60 ... PROTO=TCP SPT=47332 DPT=22 ... SYN
+# Services Azure : DHCP, agent + DNS (168.63.129.16), métadonnées
+-A INPUT  -p udp --dport 68 -j ACCEPT
+-A OUTPUT -p udp --dport 67 -j ACCEPT
+-A OUTPUT -d 168.63.129.16   -j ACCEPT
+-A OUTPUT -d 169.254.169.254 -j ACCEPT
+COMMIT
 ```
-</details>
+| Règle | Pourquoi |
+|-------|----------|
+| Politiques `DROP` | Tout ce qui n'est pas explicitement autorisé est bloqué, en entrée **et** en sortie |
+| `lo` | Communication interne à la VM : nginx ↔ application, application ↔ PostgreSQL |
+| `ESTABLISHED,RELATED` | Laisse passer les réponses aux connexions autorisées (pare-feu « à états ») |
+| Entrée 22, 80, 443 | Administration (SSH) et site web (nginx) |
+| Sortie 80, 443 | Téléchargement des mises à jour avec `apt` |
+| Sortie 123 (UDP) | Synchronisation de l'heure |
+| Services Azure | Sans eux, la VM ne renouvelle plus son adresse réseau (DHCP), n'a plus de DNS et l'agent Azure ne fonctionne plus |
 
-#### À compléter plus tard
-- Étape livraison : autoriser la VM CI/CD (son IP uniquement) à se connecter au compte de déploiement ;
-- ~~Étape HTTPS : ouvrir 443 dans le NSG Azure~~ fait à l'étape 4 ;
-- PostgreSQL n'écoutera que sur `127.0.0.1` : le port 5432 n'est **pas** ouvert dans iptables.
+Filtrer aussi la **sortie** limite ce qu'un attaquant pourrait faire s'il prenait le contrôle de l'application : il ne peut pas ouvrir de connexion vers un port quelconque.
 
-#### Problème rencontré
-Les avertissements `perl: warning: Setting locale failed` (client SSH qui transmet `LC_*=fr_FR.UTF-8`) ont été supprimés en installant le paquet `locales` et en générant la locale `fr_FR.UTF-8`.
+L'IPv6 n'est pas utilisé : `/etc/iptables/rules.v6` bloque tout sauf le trafic local.
 
-### Étape 3 – Services du serveur de production (Java, PostgreSQL, nginx)
-
-**Statut : services installés et testés. Le déploiement de l'application viendra avec la pipeline.**
-
-#### Objectif
-Le sujet demande sur la production : une JRE Java 17, un serveur PostgreSQL 15 et un nginx configuré en reverse proxy pour exposer l'application.
-
-#### Architecture sur la VM
+#### Application
+```bash
+sudo apt install -y iptables iptables-persistent
+sudo iptables-apply -t 120 /etc/iptables/rules.v4
+sudo ip6tables-restore < /etc/iptables/rules.v6
 ```
-Internet ──► NSG Azure ──► iptables ──► nginx :80 ──► Spring Boot 127.0.0.1:8080 ──► PostgreSQL 127.0.0.1:5432
+- `iptables-persistent` recharge les règles à chaque démarrage ;
+- `iptables-apply` applique les règles puis demande de confirmer, depuis une **nouvelle** connexion SSH, que l'accès fonctionne toujours. Sans confirmation sous 120 secondes, les anciennes règles sont remises automatiquement : impossible de se bloquer dehors.
+
+#### Tests
 ```
-Seul nginx est joignable depuis l'extérieur. L'application et la base n'écoutent que sur l'interface locale : même si le pare-feu était mal configuré, elles resteraient inaccessibles depuis Internet.
+prod$ sudo iptables -S | head -4
+-P INPUT DROP
+-P FORWARD DROP
+-P OUTPUT DROP
+-A INPUT -i lo -j ACCEPT
 
-#### Choix et justifications
-| Élément | Choix | Pourquoi |
-|---------|-------|----------|
-| Java | `openjdk-17-jre-headless` (17.0.21) | Un **JRE** suffit pour exécuter l'application : le compilateur (JDK) reste sur la CI/CD. *Headless* : pas de bibliothèques graphiques. Moins de paquets = moins de failles |
-| Base de données | `postgresql-15` (15.20), dépôts Debian officiels | Version exigée par le sujet, fournie directement par Debian 12 (correctifs de sécurité via Debian LTS) |
-| Écoute PostgreSQL | `127.0.0.1` et `::1` uniquement (défaut Debian, vérifié) | La base n'est jamais exposée au réseau |
-| Compte de base | Rôle `truitteur`, propriétaire de la base `truitteur` ; `REVOKE ALL ... FROM PUBLIC` | Moindre privilège : l'application n'utilise pas le super-utilisateur `postgres`, et aucun autre rôle n'a de droit sur la base |
-| Mot de passe de la base | Généré aléatoirement (`openssl rand -base64 24`), jamais affiché ni versionné | Stocké dans `/etc/truitteur/truitteur.env` (`root:truitteur`, droits `640`) : lisible uniquement par root et l'application |
-| Compte système | Utilisateur `truitteur`, shell `/usr/sbin/nologin` | L'application ne tournera pas en root ; ce compte ne permet aucune connexion interactive |
-| Reverse proxy | nginx 1.22.1 | Seul point d'entrée web ; l'application n'est jamais exposée directement |
+prod$ sudo apt update 2>&1 | tail -1
+38 packages can be upgraded. Run 'apt list --upgradable' to see them.
 
-#### Durcissement de nginx
-| Réglage | Effet |
-|---------|-------|
-| `server_tokens off` | L'en-tête `Server` n'indique plus la version de nginx (pas d'aide à la recherche de failles connues) |
-| Site `default` supprimé | Aucune page par défaut exposée |
-| `X-Content-Type-Options: nosniff` | Le navigateur n'essaie pas de deviner le type des fichiers (attaques par confusion de type MIME) |
-| `X-Frame-Options: DENY` | Le site ne peut pas être affiché dans une iframe (*clickjacking*) |
-| `Referrer-Policy: strict-origin-when-cross-origin` | Limite les informations transmises aux sites externes |
-| `Permissions-Policy` | Désactive géolocalisation, caméra et micro |
-| `location ~ /\.` → `deny all` | Bloque l'accès aux fichiers cachés (`.git`, `.env`…) |
-| `location /actuator` → `deny all` | Bloque les endpoints techniques de Spring Boot, qui peuvent divulguer la configuration (OWASP A05 – mauvaise configuration de sécurité) |
-| `client_max_body_size 5m` | Limite la taille des requêtes |
-| En-têtes `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto` | L'application connaît l'IP réelle du client (journaux, limitation de débit) |
-| Journaux dédiés | `/var/log/nginx/truitteur.access.log` et `truitteur.error.log` |
+prod$ curl -sI https://deb.debian.org | head -1
+HTTP/2 200
 
-#### Fichiers
-- [`prod/nginx/00-securite.conf`](prod/nginx/00-securite.conf) → `/etc/nginx/conf.d/00-securite.conf`
-- [`prod/nginx/truitteur`](prod/nginx/truitteur) → `/etc/nginx/sites-available/truitteur` (lien dans `sites-enabled/`)
-- [`prod/setup-prod.sh`](prod/setup-prod.sh) : installation, création du compte, de la base et du secret, configuration de nginx
-- `/etc/truitteur/truitteur.env` : **non versionné** (contient le mot de passe de la base)
-
-#### Tests de validation
-| Test | Résultat attendu | Résultat |
-|------|------------------|----------|
-| `java -version` | OpenJDK 17 | ✅ 17.0.21.1 |
-| `psql --version` | PostgreSQL 15 | ✅ 15.20 |
-| `sudo nginx -v` | nginx installé | ✅ 1.22.1 |
-| `ss -tlnp` : PostgreSQL | Local uniquement | ✅ `127.0.0.1:5432` et `[::1]:5432` |
-| `ss -tlnp` : nginx | Port 80 | ✅ `0.0.0.0:80` |
-| Connexion à la base avec le compte `truitteur` | OK | ✅ `current_user = truitteur` |
-| `curl -sI http://127.0.0.1` | 502 (pas encore d'application), version masquée, en-têtes de sécurité | ✅ |
-
-<details>
-<summary>Sorties des tests</summary>
-
+prod$ timeout 5 bash -c 'echo > /dev/tcp/1.1.1.1/22' && echo "OUVERT (anormal)" || echo "BLOQUE (normal)"
+BLOQUE (normal)
 ```
-lucien@truitteur-prod:~$ java -version
-openjdk version "17.0.21.1" 2026-11-17
-OpenJDK Runtime Environment (build 17.0.21.1+2-1-deb12u1-Debian)
-OpenJDK 64-Bit Server VM (build 17.0.21.1+2-1-deb12u1-Debian, mixed mode, sharing)
-lucien@truitteur-prod:~$ psql --version
-psql (PostgreSQL) 15.20 (Debian 15.20-0+deb12u1)
+Les mises à jour passent, et une connexion sortante vers un port non autorisé (ici SSH vers une autre machine) est bloquée.
 
-lucien@truitteur-prod:~$ sudo ss -tlnp | grep -E ':(80|5432|8080)\b'
-LISTEN 0      244        127.0.0.1:5432      0.0.0.0:*    users:(("postgres",pid=3233,fd=6))
-LISTEN 0      511          0.0.0.0:80        0.0.0.0:*    users:(("nginx",pid=3584,fd=5),("nginx",pid=3583,fd=5),("nginx",pid=1770,fd=5))
-LISTEN 0      244            [::1]:5432         [::]:*    users:(("postgres",pid=3233,fd=5))
-
-lucien@truitteur-prod:~$ sudo bash -c 'source /etc/truitteur/truitteur.env; PGPASSWORD=$SPRING_DATASOURCE_PASSWORD psql -h 127.0.0.1 -U truitteur -d truitteur -c "select current_user, version();"'
- current_user |                                                       version
---------------+---------------------------------------------------------------------------------------------------------------------
- truitteur    | PostgreSQL 15.20 (Debian 15.20-0+deb12u1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
-(1 row)
-
-lucien@truitteur-prod:~$ curl -sI http://127.0.0.1
-HTTP/1.1 502 Bad Gateway
-Server: nginx
-Content-Type: text/html
-Content-Length: 150
-Connection: keep-alive
-X-Content-Type-Options: nosniff
-X-Frame-Options: DENY
-Referrer-Policy: strict-origin-when-cross-origin
-Permissions-Policy: geolocation=(), camera=(), microphone=()
-```
-</details>
-
-Le **502 Bad Gateway** est attendu : nginx fonctionne et transmet bien les requêtes vers `127.0.0.1:8080`, mais l'application n'y est pas encore déployée.
-
-#### Ouverture du port 80 dans le NSG Azure
-Pour que le site soit joignable depuis Internet, une règle a été ajoutée au pare-feu Azure de la VM (`truitteur-prodNSG`) : **Allow-HTTP**, TCP 80, priorité 1010. Le formulaire Azure proposait par défaut le port **8080** avec le protocole **Any** : nous l'avons corrigé, car le 8080 est le port de l'application, qui ne doit jamais être exposé directement (tout passe par nginx). Le port 443 sera ouvert à l'étape HTTPS.
+#### Le pare-feu Azure (NSG)
+Devant la VM, le NSG d'Azure filtre aussi les connexions entrantes. Seuls les ports 22, 80 et 443 y sont ouverts. Avec iptables, cela fait deux pare-feu successifs : si l'un est mal configuré, l'autre protège encore la machine.
 
 ![Règle NSG Allow-HTTP](captures/12-nsg-regle-allow-http.png)
 
-Test depuis l'extérieur : seuls les ports 22 et 80 sont ouverts ; HTTPS (pas encore configuré) et PostgreSQL restent filtrés. Le site répond (502 tant que l'application n'est pas déployée) sans divulguer la version de nginx.
+Fichiers : [`prod/iptables/rules.v4`](prod/iptables/rules.v4), [`prod/iptables/rules.v6`](prod/iptables/rules.v6).
 
-![nmap et curl depuis l'extérieur](captures/13-nmap-curl-http-ouvert.png)
+### Étape 3 – Java 17 et PostgreSQL 15 (serveur de production)
 
-#### Problème rencontré
-`nginx -v` renvoyait `command not found` alors que le paquet était installé : sur Debian, nginx est dans `/usr/sbin`, qui n'est pas dans le `PATH` des utilisateurs non privilégiés. Il faut utiliser `sudo nginx -v`.
+**Ce que demande le sujet :** une JRE Java 17 et un serveur PostgreSQL 15.
 
-### Étape 4 – HTTPS (serveur de production)
-
-**Statut : validé, note A+ sur SSL Labs.**
-
-#### Objectif
-Chiffrer les échanges entre les utilisateurs et Truitteur : sans HTTPS, les mots de passe et les cookies de session circulent en clair et peuvent être interceptés (OWASP A02 – défaillances cryptographiques). Ce n'est pas demandé explicitement par le sujet, mais c'est indispensable pour une application web en production.
-
-#### Nom de domaine
-Un certificat est délivré pour un **nom**, pas pour une IP. Nous avons utilisé l'étiquette DNS gratuite d'Azure : **`truitteur.francecentral.cloudapp.azure.com`**, configurée sur l'IP publique de la VM (*VM → Vue d'ensemble → Nom DNS*). L'IP est en attribution **statique** : elle ne change pas au redémarrage.
-
-![Étiquette DNS Azure et IP statique](captures/27-azure-nom-dns-ip-statique.png)
-
-Nous avons écarté les domaines personnels d'un membre du groupe : ils pointent vers un site familial qui n'a rien à voir avec le projet. Les noms de certificats étant publiés dans des registres publics (*Certificate Transparency*), un sous-domaine aurait rendu ce site facile à retrouver.
-
-#### Mise en place
-1. **NSG Azure** : ajout de la règle `Allow-HTTPS` (TCP 443, priorité 1020). iptables autorisait déjà le 443 depuis l'étape 2.
-
-![NSG avant l'ajout de la règle HTTPS](captures/28-nsg-avant-https.png)
-![NSG avec la règle Allow-HTTPS](captures/29-nsg-allow-https.png)
-
-2. **nginx** : `server_name _` remplacé par le nom du site, pour que certbot trouve le bon bloc `server` ;
-3. **Certificat Let's Encrypt** avec certbot :
+#### Installation
 ```bash
-sudo apt install -y certbot python3-certbot-nginx
-sudo certbot --nginx -d truitteur.francecentral.cloudapp.azure.com --redirect --agree-tos -m <mail> --no-eff-email
+sudo apt install -y openjdk-17-jre-headless postgresql-15
 ```
-Let's Encrypt vérifie que nous contrôlons le nom (défi *HTTP-01* sur le port 80, déjà ouvert). certbot ajoute ensuite à nginx l'écoute sur le 443, le certificat et une redirection HTTP → HTTPS (`301`). Notre pare-feu autorisait déjà le 443 en sortie, nécessaire pour joindre Let's Encrypt.
-
-4. **HSTS** (`Strict-Transport-Security: max-age=31536000`) : pendant 1 an, le navigateur refuse de se connecter au site autrement qu'en HTTPS, ce qui empêche les attaques par rétrogradation vers HTTP (*SSL stripping*).
-
-#### Renouvellement automatique
-Les certificats Let's Encrypt expirent au bout de **90 jours**. Le paquet certbot installe un minuteur systemd (`certbot.timer`) qui les renouvelle automatiquement avant l'échéance.
-
-#### Fichiers
-- [`prod/nginx/truitteur`](prod/nginx/truitteur) : configuration finale (après certbot), sur la VM dans `/etc/nginx/sites-available/truitteur`
-- [`prod/nginx/truitteur-http.template`](prod/nginx/truitteur-http.template) : configuration initiale en HTTP, utilisée par le script avant certbot
-- [`prod/setup-prod.sh`](prod/setup-prod.sh) : étape HTTPS ajoutée (`DOMAIN=<nom> sudo bash setup-prod.sh`)
-- La clé privée du certificat reste sur la VM (`/etc/letsencrypt/`) et n'est **pas** versionnée.
-
-#### Tests de validation
-| Test | Résultat attendu | Résultat |
-|------|------------------|----------|
-| `curl -sI http://truitteur...` | Redirection vers HTTPS | ✅ `301 Moved Permanently` |
-| `curl -sI https://truitteur...` | Certificat accepté, HSTS présent | ✅ `Strict-Transport-Security: max-age=31536000` (502 normal : application pas encore déployée) |
-| `sudo certbot renew --dry-run` | Renouvellement simulé réussi | ✅ `all simulated renewals succeeded` |
-| `systemctl list-timers \| grep certbot` | Minuteur programmé | ✅ `certbot.timer` actif |
-| SSL Labs (Qualys) | Bonne note | ✅ **A+** : TLS 1.3, HSTS longue durée, politique CAA |
-
-![Note A+ sur SSL Labs](captures/30-ssllabs-a-plus.png)
-
-<details>
-<summary>Sorties des tests</summary>
+- **JRE** et pas JDK : la prod n'a besoin que d'**exécuter** l'application. La compilation se fait sur la CI/CD ;
+- **headless** : sans bibliothèques graphiques, inutiles sur un serveur.
 
 ```
-$ curl -sI http://truitteur.francecentral.cloudapp.azure.com | head -3
-HTTP/1.1 301 Moved Permanently
-Server: nginx
-
-$ curl -sI https://truitteur.francecentral.cloudapp.azure.com | grep -iE 'HTTP/|strict'
-HTTP/1.1 502 Bad Gateway
-Referrer-Policy: strict-origin-when-cross-origin
-Strict-Transport-Security: max-age=31536000
-
-lucien@truitteur-prod:~$ sudo certbot renew --dry-run 2>&1 | tail -3
-Congratulations, all simulated renewals succeeded:
-  /etc/letsencrypt/live/truitteur.francecentral.cloudapp.azure.com/fullchain.pem (success)
-
-lucien@truitteur-prod:~$ systemctl list-timers | grep certbot
-Thu 2026-12-03 09:42:11 UTC 17h left      -      -      certbot.timer      certbot.service
+prod$ java -version
+openjdk version "17.0.21.1" 2026-11-17
+prod$ psql --version
+psql (PostgreSQL) 15.20 (Debian 15.20-0+deb12u1)
 ```
-</details>
 
-#### Remarques
-- SSL Labs signale l'absence d'échange de clés **post-quantique** (PQC). La version d'OpenSSL de Debian 12 ne propose pas encore ces algorithmes : c'est une piste d'amélioration, sans impact sur la note.
-- Une requête HTTP qui n'utilise pas le nom du site (par exemple directement l'IP) reçoit maintenant une **404** : seul le nom officiel est servi.
+#### Compte et base de l'application
+```bash
+# Compte système qui fera tourner l'application (aucune connexion possible)
+sudo useradd --system --home-dir /opt/truitteur --create-home --shell /usr/sbin/nologin truitteur
+
+# Base de données et son propriétaire, avec un mot de passe aléatoire
+DBPASS=$(openssl rand -base64 24)
+sudo -u postgres psql -c "CREATE ROLE truitteur LOGIN PASSWORD '$DBPASS';"
+sudo -u postgres psql -c "CREATE DATABASE truitteur OWNER truitteur;"
+
+# Le mot de passe est rangé dans un fichier lisible uniquement par root et l'application
+sudo install -d -m 750 -o root -g truitteur /etc/truitteur
+printf 'SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:5432/truitteur\nSPRING_DATASOURCE_USERNAME=truitteur\nSPRING_DATASOURCE_PASSWORD=%s\n' "$DBPASS" | sudo tee /etc/truitteur/truitteur.env > /dev/null
+sudo chown root:truitteur /etc/truitteur/truitteur.env && sudo chmod 640 /etc/truitteur/truitteur.env
+unset DBPASS
+```
+- L'application n'utilise pas le super-utilisateur `postgres`, mais un compte qui n'a accès qu'à sa propre base ;
+- Le mot de passe n'est jamais affiché ni écrit dans ce dépôt ;
+- PostgreSQL n'écoute que sur la machine elle-même (`127.0.0.1`), c'est le réglage par défaut de Debian : la base n'est pas joignable depuis Internet.
+
+#### Tests
+```
+prod$ sudo ss -tlnp | grep 5432
+LISTEN 0  244  127.0.0.1:5432  0.0.0.0:*  users:(("postgres",pid=3233,fd=6))
+LISTEN 0  244      [::1]:5432     [::]:*  users:(("postgres",pid=3233,fd=5))
+
+prod$ sudo bash -c 'source /etc/truitteur/truitteur.env; PGPASSWORD=$SPRING_DATASOURCE_PASSWORD psql -h 127.0.0.1 -U truitteur -d truitteur -c "select current_user;"'
+ current_user
+--------------
+ truitteur
+```
 
 ### Étape 1 et 2 (CI/CD) – SSH, fail2ban et pare-feu de `truitteur-cicd`
 
@@ -595,7 +356,7 @@ Avant de durcir, `sshd -T` montrait une configuration par défaut : root autoris
 Ma VM a été créée avec le compte par défaut `azureuser` (et non `ayoub`, comme le prévoyait le kit). Le kit contenait `AllowUsers ayoub` : appliqué tel quel, il m'aurait **bloqué dehors**, car `sshd -t` vérifie la syntaxe mais pas l'existence de l'utilisateur. J'ai donc mis `AllowUsers azureuser` et j'ai corrigé le fichier du dépôt.
 
 #### SSH
-Fichier : [`cicd/ssh/00-hardening.conf`](cicd/ssh/00-hardening.conf) → `/etc/ssh/sshd_config.d/00-hardening.conf`. Les réglages sont les mêmes que pour la prod (voir l'étape 1 plus haut pour le détail et la justification de chacun). Après `sudo sshd -t && sudo systemctl reload ssh`, j'ai gardé une session ouverte et testé depuis un deuxième terminal.
+Fichier : [`cicd/ssh/00-hardening.conf`](cicd/ssh/00-hardening.conf) → `/etc/ssh/sshd_config.d/00-hardening.conf`. Les réglages de base sont les mêmes que pour la prod (voir l'étape 1 plus haut). Après `sudo sshd -t && sudo systemctl reload ssh`, j'ai gardé une session ouverte et testé depuis un deuxième terminal.
 
 ![Fichier de configuration et rechargement](captures/15-ssh-cicd-fichier-hardening.png)
 
@@ -621,7 +382,7 @@ Configuration effective après durcissement (`permitrootlogin no`, `passwordauth
 ![Test des mises à jour automatiques](captures/19-cicd-mises-a-jour-auto.png)
 
 #### Pare-feu iptables
-Fichiers : [`cicd/iptables/rules.v4`](cicd/iptables/rules.v4) et [`cicd/iptables/rules.v6`](cicd/iptables/rules.v6) → `/etc/iptables/`. Les règles reprennent celles de la prod (tout en `DROP` en entrée et en sortie, journalisation des paquets refusés, services internes Azure autorisés) avec trois différences :
+Fichiers : [`cicd/iptables/rules.v4`](cicd/iptables/rules.v4) et [`cicd/iptables/rules.v6`](cicd/iptables/rules.v6) → `/etc/iptables/`. Les règles reprennent le principe de celles de la prod (tout en `DROP` en entrée et en sortie, services internes Azure autorisés), avec en plus la journalisation des paquets refusés et trois différences :
 
 | Différence | Pourquoi |
 |------------|----------|
@@ -681,7 +442,7 @@ Ici j'installe un **JDK** (qui contient le compilateur `javac`), alors que la pr
 *(Ma première installation a échoué avec `404 Not Found` sur `libcups2`. Le miroir Debian avait remplacé ce paquet par une version plus récente. Un `apt update` a réglé le problème.)*
 
 #### Pourquoi un deuxième Java (21) ?
-Jenkins est lui-même écrit en Java, et sa doc dit qu'il faut **Java 21 ou plus** [6]. Au premier démarrage avec Java 17, il a refusé de se lancer (voir « Les problèmes que j'ai eus »).
+Jenkins est lui-même écrit en Java, et sa doc dit qu'il faut **Java 21 ou plus** [3]. Au premier démarrage avec Java 17, il a refusé de se lancer (voir « Les problèmes que j'ai eus »).
 
 Le sujet impose Java 17 pour **compiler Truitteur**, donc ça ne change pas. J'ai laissé les deux versions cohabiter :
 
@@ -690,7 +451,7 @@ Le sujet impose Java 17 pour **compiler Truitteur**, donc ça ne change pas. J'a
 | 17 (OpenJDK, Debian) | Compiler et tester Truitteur avec Maven | Java **par défaut** du système |
 | 21 (Temurin) | Faire tourner Jenkins | Seulement pour le service Jenkins |
 
-Debian 12 n'a pas Java 21 dans ses dépôts. J'ai donc ajouté le dépôt officiel d'Adoptium (Temurin) [7] et installé seulement le **JRE** (`temurin-21-jre`, 21.0.13.1), parce que Jenkins n'a pas besoin du compilateur.
+Debian 12 n'a pas Java 21 dans ses dépôts. J'ai donc ajouté le dépôt officiel d'Adoptium (Temurin) [4] et installé seulement le **JRE** (`temurin-21-jre`, 21.0.13.1), parce que Jenkins n'a pas besoin du compilateur.
 
 Cette installation a fait passer `java` en 21 par défaut. Je l'ai remis en 17 avec `sudo update-alternatives --config java` (mode manuel).
 
@@ -787,7 +548,7 @@ certbot a modifié nginx tout seul : écoute sur le 443 avec le certificat, et r
 
 Le certificat expire le 06/03/2027, et un minuteur systemd (`certbot.timer`) le renouvelle automatiquement.
 
-J'ai enregistré le compte Let's Encrypt **sans e-mail**. J'ai appris que Let's Encrypt n'envoie plus d'alertes d'expiration [8]. Il faut donc surveiller le renouvellement nous-mêmes, avec `certbot renew --dry-run` et `systemctl list-timers`.
+J'ai enregistré le compte Let's Encrypt **sans e-mail**. J'ai appris que Let's Encrypt n'envoie plus d'alertes d'expiration [5]. Il faut donc surveiller le renouvellement nous-mêmes, avec `certbot renew --dry-run` et `systemctl list-timers`.
 
 ![Minuteur certbot et renouvellement simulé réussi](captures/49-certbot-renouvellement.png)
 
@@ -832,7 +593,7 @@ Au début, Jenkins écoutait sur toutes les interfaces (`*:8080`). Le NSG et ipt
 
 #### Les problèmes que j'ai eus
 - **`404 Not Found` sur `libcups2`** pendant `apt install` : ma liste de paquets était périmée. `apt update` l'a réglé.
-- **Jenkins ne démarre pas avec Java 17** : il exige Java 21 [6]. J'ai installé Temurin 21 à côté et ajouté une surcharge systemd (voir plus haut).
+- **Jenkins ne démarre pas avec Java 17** : il exige Java 21 [3]. J'ai installé Temurin 21 à côté et ajouté une surcharge systemd (voir plus haut).
 - **Le site ne répondait pas depuis Internet** (`Connection timed out` sur le port 80), alors que nginx répondait en local. J'ai comparé les compteurs d'iptables avant et après mon test (`iptables -L INPUT -n -v`) : ils n'avaient pas bougé, donc rien n'arrivait à la VM. Le problème venait du NSG, où je n'avais pas encore créé la règle `Allow-HTTP`. Une fois ajoutée, la page nginx s'est affichée. Ce que j'en retiens : iptables et le NSG doivent **tous les deux** laisser passer.
 - **Certificat à refaire** : certbot avait modifié le fichier nginx de Jenkins. J'ai supprimé le certificat, remis le fichier d'origine et refait la demande pour avoir une installation propre.
 
@@ -863,8 +624,8 @@ Dans une chaîne DevSecOps, SonarQube sert de « porte de qualité » : à chaqu
 
 #### Préparation de la VM
 - **Ressources** : 15 Gio de RAM, 2 processeurs, 58 Go libres. C'est suffisant (SonarQube embarque Elasticsearch, qui consomme beaucoup).
-- **Java** : je garde Java 17 par défaut pour compiler Truitteur. SonarQube demande Java 21 [9].
-- **PostgreSQL 15** [9] : j'ai créé un utilisateur `sonarqube` et une base du même nom (UTF8), puis j'ai donné à l'utilisateur un mot de passe aléatoire de 24 caractères, généré avec `openssl` et gardé dans un fichier en `umask 077`. Le mot de passe n'est jamais affiché ni publié.
+- **Java** : je garde Java 17 par défaut pour compiler Truitteur. SonarQube demande Java 21 [6].
+- **PostgreSQL 15** [6] : j'ai créé un utilisateur `sonarqube` et une base du même nom (UTF8), puis j'ai donné à l'utilisateur un mot de passe aléatoire de 24 caractères, généré avec `openssl` et gardé dans un fichier en `umask 077`. Le mot de passe n'est jamais affiché ni publié.
 - **Réglages du noyau** : `vm.max_map_count=524288` et `fs.file-max=131072`, mis dans `/etc/sysctl.d/99-sonarqube.conf`. Le premier est la limite de zones mémoire par processus et le second le nombre maximal de fichiers ouverts ; Elasticsearch refuse de démarrer si ces valeurs sont trop basses. Les valeurs s'appliquent même après un redémarrage grâce au fichier.
 - **Utilisateur dédié** : `sonarqube`, compte système sans dossier personnel et avec le shell `nologin`. Personne ne peut s'y connecter, et si SonarQube est compromis, l'attaquant n'a que les droits de ce compte.
 
@@ -899,7 +660,7 @@ J'ai écrit [`sonarqube.service`](cicd/sonarqube/sonarqube.service), avec l'util
 ![daemon-reload et lecture du service](captures/80-sonar-service-daemon-reload.png)
 ![Démarrage du service](captures/81-sonar-demarrage-service.png)
 
-**Premier échec.** Je pensais que le JRE 21 de Jenkins suffisait. Mais SonarQube s'arrête avec `Module jdk.jlink not found` : il lui faut le **JDK** 21 complet, et non le JRE, que j'avais déjà [9]. C'était mon erreur de ne pas avoir relu la documentation avant. J'ai installé `temurin-21-jdk` et changé `SONAR_JAVA_PATH` dans le service.
+**Premier échec.** Je pensais que le JRE 21 de Jenkins suffisait. Mais SonarQube s'arrête avec `Module jdk.jlink not found` : il lui faut le **JDK** 21 complet, et non le JRE, que j'avais déjà [6]. C'était mon erreur de ne pas avoir relu la documentation avant. J'ai installé `temurin-21-jdk` et changé `SONAR_JAVA_PATH` dans le service.
 
 ![Échec : module jdk.jlink introuvable](captures/82-sonar-echec-jdk-jlink.png)
 
@@ -980,7 +741,7 @@ Après le redémarrage de la VM, les 5 services (`jenkins`, `nginx`, `fail2ban`,
 ![Mémoire et disque](captures/93-nexus-ressources-vm.png)
 
 #### Téléchargement et vérification
-J'ai pris la version **3.99.0-15** (Linux x86-64) sur le site de Sonatype [10]. J'ai d'abord vérifié que le lien répond (`HTTP/2 200`), puis téléchargé l'archive (432 Mo) et comparé son empreinte **sha256** avec celle publiée par Sonatype : elles sont identiques, donc l'archive n'est ni corrompue ni modifiée.
+J'ai pris la version **3.99.0-15** (Linux x86-64) sur le site de Sonatype [7]. J'ai d'abord vérifié que le lien répond (`HTTP/2 200`), puis téléchargé l'archive (432 Mo) et comparé son empreinte **sha256** avec celle publiée par Sonatype : elles sont identiques, donc l'archive n'est ni corrompue ni modifiée.
 
 ![Lien valide](captures/94-nexus-lien-telechargement.png)
 ![Téléchargement](captures/96-nexus-telechargement.png)
@@ -992,14 +753,14 @@ Comme pour SonarQube, Nexus tourne avec un compte système `nexus` : sans dossie
 - `nexus-3.99.0-15` : le programme ;
 - `sonatype-work` : les **données** de Nexus (dépôts, base interne, journaux). Il porte le nom de l'éditeur, **Sonatype**, qui n'a rien à voir avec SonarSource, l'éditeur de SonarQube. Programme et données sont séparés pour pouvoir mettre à jour l'un sans toucher l'autre.
 
-Ensuite, `chown -R nexus:nexus` leur donne comme propriétaire l'utilisateur `nexus` [10].
+Ensuite, `chown -R nexus:nexus` leur donne comme propriétaire l'utilisateur `nexus` [7].
 
 ![Utilisateur nexus](captures/95-nexus-utilisateur-systeme.png)
 ![Décompression dans /opt](captures/99-nexus-decompression-opt.png)
 ![Propriétaire des dossiers](captures/100-nexus-droits-opt.png)
 
 #### Mémoire et Java
-Le fichier `nexus.vmoptions` fixe la mémoire Java à environ 2,7 Go (`-Xms2703m -Xmx2703m`). J'ai gardé cette valeur par défaut, calculée pour ce genre de machine [11]. Autre point utile : l'archive contient **son propre JDK** (un Temurin 25 dans `/opt/nexus-3.99.0-15/jdk/`). Nexus ne dépend donc ni de Java 17 (celui du projet), ni de Java 21 (celui de Jenkins et SonarQube), et il n'y a rien à régler de ce côté.
+Le fichier `nexus.vmoptions` fixe la mémoire Java à environ 2,7 Go (`-Xms2703m -Xmx2703m`). J'ai gardé cette valeur par défaut, calculée pour ce genre de machine [8]. Autre point utile : l'archive contient **son propre JDK** (un Temurin 25 dans `/opt/nexus-3.99.0-15/jdk/`). Nexus ne dépend donc ni de Java 17 (celui du projet), ni de Java 21 (celui de Jenkins et SonarQube), et il n'y a rien à régler de ce côté.
 
 ![Options de mémoire](captures/101-nexus-options-memoire.png)
 
@@ -1130,26 +891,30 @@ Pour que Jenkins puisse y déposer des fichiers, je lui enregistre le compte `je
 - Écrire le `Jenkinsfile` dans `pipeline/`, tester la chaîne complète (compilation, analyse, dépôt).
 - Revoir les mots de passe et le jeton avant la mise en production.
 
+## Améliorations possibles (bonus)
+
+Une fois le minimum demandé terminé, voici ce que nous pourrions ajouter :
+- **fail2ban** : bannir automatiquement les adresses IP qui enchaînent les échecs de connexion SSH ;
+- **NSG** : n'autoriser le port 22 de la prod que depuis nos adresses IP et celle de la CI/CD ;
+- **Journalisation iptables** : garder une trace des paquets bloqués, et rejeter les paquets incohérents (`INVALID`) ;
+- **En-têtes de sécurité HTTP** dans nginx (`X-Frame-Options`, `X-Content-Type-Options`…) et blocage des pages techniques de Spring Boot (`/actuator`) ;
+- **Isolation du service systemd** : options supplémentaires (`PrivateDevices`, `ProtectKernelTunables`…) mesurables avec `systemd-analyze security` ;
+- **Cryptographie post-quantique** pour HTTPS, quand Debian la proposera.
+
 ## Sources
 
-[1] Oracle, « Oracle Cloud Infrastructure Free Tier », *Oracle Cloud Infrastructure Documentation*. [En ligne]. Disponible : https://docs.oracle.com/iaas/Content/FreeTier/freetier.htm
+[1] Debian, « Debian "bookworm" Release Information ». [En ligne]. Disponible : https://www.debian.org/releases/bookworm/
 
-[2] Debian, « Debian "bookworm" Release Information ». [En ligne]. Disponible : https://www.debian.org/releases/bookworm/
+[2] Microsoft, « Azure for Students ». [En ligne]. Disponible : https://azure.microsoft.com/en-us/pricing/offers/ms-azr-0170p/
 
-[3] Microsoft, « Azure for Students ». [En ligne]. Disponible : https://azure.microsoft.com/en-us/pricing/offers/ms-azr-0170p/
+[3] Jenkins, « Installing Jenkins : Linux ». [En ligne]. Disponible : https://www.jenkins.io/doc/book/installing/linux/
 
-[4] Oracle, « Managing Account Upgrades and Payment Method », *Oracle Cloud Infrastructure Documentation*. [En ligne]. Disponible : https://docs.oracle.com/iaas/Content/Billing/Tasks/changingpaymentmethod.htm
+[4] Eclipse Adoptium, « Installing Eclipse Temurin on Linux ». [En ligne]. Disponible : https://adoptium.net/installation/linux/
 
-[5] AzureSpeed, « Azure VM pricing in France Central ». [En ligne]. Disponible : https://www.azurespeed.com/AzureVmPricing/Regions/francecentral
+[5] Let's Encrypt, « Expiration Notification Service Has Ended », 2025. [En ligne]. Disponible : https://letsencrypt.org/2025/06/26/expiration-notification-service-has-ended.html
 
-[6] Jenkins, « Installing Jenkins : Linux ». [En ligne]. Disponible : https://www.jenkins.io/doc/book/installing/linux/
+[6] SonarSource, « SonarQube Community Build Documentation ». [En ligne]. Disponible : https://docs.sonarsource.com/sonarqube-community-build/
 
-[7] Eclipse Adoptium, « Installing Eclipse Temurin on Linux ». [En ligne]. Disponible : https://adoptium.net/installation/linux/
+[7] Sonatype, « Installation Methods », *Sonatype Nexus Repository Documentation*. [En ligne]. Disponible : https://help.sonatype.com/repomanager3/installation/installation-methods
 
-[8] Let's Encrypt, « Expiration Notification Service Has Ended », 2025. [En ligne]. Disponible : https://letsencrypt.org/2025/06/26/expiration-notification-service-has-ended.html
-
-[9] SonarSource, « SonarQube Community Build Documentation ». [En ligne]. Disponible : https://docs.sonarsource.com/sonarqube-community-build/
-
-[10] Sonatype, « Installation Methods », *Sonatype Nexus Repository Documentation*. [En ligne]. Disponible : https://help.sonatype.com/repomanager3/installation/installation-methods
-
-[11] Sonatype, « Sonatype Nexus Repository System Requirements ». [En ligne]. Disponible : https://help.sonatype.com/repomanager3/installation/system-requirements
+[8] Sonatype, « Sonatype Nexus Repository System Requirements ». [En ligne]. Disponible : https://help.sonatype.com/repomanager3/installation/system-requirements

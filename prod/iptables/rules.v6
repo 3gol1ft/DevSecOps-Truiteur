@@ -1,5 +1,5 @@
-# /etc/iptables/rules.v6 — IPv6 non utilisé : tout est refusé sauf la boucle locale
 *filter
+# IPv6 non utilisé : tout est bloqué sauf le trafic local
 :INPUT DROP [0:0]
 :FORWARD DROP [0:0]
 :OUTPUT DROP [0:0]
