@@ -597,6 +597,26 @@ Status for the jail: sshd
 
 Fichier : [`prod/fail2ban/jail.local`](prod/fail2ban/jail.local).
 
+#### Journaliser les paquets bloqués (iptables)
+Pour savoir ce que le pare-feu refuse, nous avons ajouté une ligne juste avant `COMMIT` dans `/etc/iptables/rules.v4` :
+```
+-A INPUT -m limit --limit 5/min -j LOG --log-prefix "IPT-DROP: "
+```
+Placée après toutes les règles `ACCEPT`, elle ne voit passer que les paquets qui vont être bloqués par la politique `DROP`. Elle les écrit dans le journal du noyau, avec au maximum 5 lignes par minute pour ne pas remplir le disque.
+```bash
+sudo nano /etc/iptables/rules.v4
+sudo iptables-apply -t 120 /etc/iptables/rules.v4
+```
+```
+prod$ sudo iptables -S INPUT | tail -1
+-A INPUT -m limit --limit 5/min -j LOG --log-prefix "IPT-DROP: "
+
+prod$ sudo journalctl -k | grep "IPT-DROP:"
+(aucune ligne)
+```
+Le journal reste vide, et c'est normal : le NSG Azure, placé avant la VM, ne laisse passer que les ports 22, 80 et 443, qu'iptables accepte. Les paquets envoyés vers d'autres ports sont arrêtés par le NSG et n'atteignent jamais iptables. Les deux pare-feu se complètent : iptables ne verrait des paquets refusés que si le NSG était mal configuré.
+
+
 ### Étape 1 et 2 (CI/CD) – SSH, fail2ban et pare-feu de `truitteur-cicd`
 
 **Statut : SSH, fail2ban, mises à jour automatiques et iptables appliqués et testés sur `truitteur-cicd`.**
@@ -1152,7 +1172,7 @@ Pour que Jenkins puisse y déposer des fichiers, je lui enregistre le compte `je
 
 Ajouts encore possibles :
 - **NSG** : n'autoriser le port 22 de la prod que depuis nos adresses IP et celle de la CI/CD ;
-- **Journalisation iptables** : garder une trace des paquets bloqués, et rejeter les paquets incohérents (`INVALID`) ;
+- **iptables** : rejeter les paquets incohérents (`INVALID`) ;
 - **En-têtes de sécurité HTTP** dans nginx (`X-Frame-Options`, `X-Content-Type-Options`…) et blocage des pages techniques de Spring Boot (`/actuator`) ;
 - **Isolation du service systemd** : options supplémentaires (`PrivateDevices`, `ProtectKernelTunables`…) mesurables avec `systemd-analyze security` ;
 - **Cryptographie post-quantique** pour HTTPS, quand Debian la proposera.
