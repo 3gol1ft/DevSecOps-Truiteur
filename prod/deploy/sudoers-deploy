@@ -1,0 +1,2 @@
+# /etc/sudoers.d/deploy (droits 440)
+deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart truitteur

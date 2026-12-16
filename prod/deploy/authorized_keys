@@ -1,0 +1,2 @@
+# /home/deploy/.ssh/authorized_keys (droits 600) : clé publique de Jenkins, utilisable seulement depuis la VM CI/CD
+from="51.103.122.112",restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINBOi3xQZExKy/bC08OAOC9bIjlZqkqRxn9kbStgYZ6H jenkins-truitteur

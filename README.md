@@ -52,14 +52,14 @@ _Schéma d'architecture à ajouter._
 |-------|--------|-------------|
 | SSH | Validé (prod et CI/CD) | Lucien · Ayoub |
 | Iptables | Validé (prod et CI/CD) | Lucien · Ayoub |
-| Prod | En cours (SSH, iptables, Java 17 et PostgreSQL 15 faits ; nginx, HTTPS, service systemd et compte de déploiement à documenter) | Lucien |
+| Prod | Prête (SSH, iptables, Java 17, PostgreSQL 15, nginx + HTTPS, service systemd, compte de déploiement) ; en attente du premier déploiement | Lucien |
 | Serveur CI/CD | En cours (SSH, pare-feu, Java, Jenkins, nginx/HTTPS, SonarQube et Nexus faits et reliés à Jenkins ; pipeline à écrire) | Ayoub |
 | Jenkins | En cours (installé et accessible en HTTPS ; plugin SonarQube, serveur SonarQube et accès Nexus configurés ; pipeline à écrire) | Ayoub |
 | Sonar | En cours (installé et accessible en HTTPS sous /sonar, mot de passe admin changé, jeton d'analyse créé et relié à Jenkins ; projet à créer) | Ayoub |
 | Nexus | En cours (installé et accessible en HTTPS sous /nexus, mot de passe admin changé, accès anonyme désactivé, compte Jenkins créé et relié à Jenkins ; mots de passe à revoir avant la prod) | Ayoub |
 | Pipeline | À faire | Ayoub |
 | Analyse | À faire | Steven / Lucas |
-| Déploiement | À faire | Tous |
+| Déploiement | Compte `deploy` prêt sur la prod ; à brancher dans la pipeline | Ayoub · Lucien |
 
 Statuts possibles : À faire · Commencé · En cours · À faire vérifier · Validé · Terminé
 
@@ -339,6 +339,219 @@ prod$ sudo bash -c 'source /etc/truitteur/truitteur.env; PGPASSWORD=$SPRING_DATA
 --------------
  truitteur
 ```
+
+### Étape 4 – nginx et HTTPS (serveur de production)
+
+**Ce que demande le sujet :** un nginx configuré en reverse proxy pour exposer l'application.
+
+#### Le reverse proxy
+L'application Spring Boot écoute seulement sur la machine elle-même (`127.0.0.1:8080`). nginx reçoit les visiteurs sur les ports 80 et 443 et leur transmet les requêtes. L'application n'est donc jamais exposée directement sur Internet.
+```
+Internet ──► NSG Azure ──► iptables ──► nginx (80/443) ──► Spring Boot (127.0.0.1:8080) ──► PostgreSQL (127.0.0.1:5432)
+```
+
+#### HTTPS
+Sans HTTPS, les mots de passe et les sessions des utilisateurs circuleraient en clair. Un certificat est délivré pour un **nom** : nous avons utilisé le nom DNS gratuit d'Azure, **`truitteur.francecentral.cloudapp.azure.com`** (*VM → Vue d'ensemble → Nom DNS*), sur une IP publique **statique**.
+
+![Nom DNS Azure et IP statique](captures/27-azure-nom-dns-ip-statique.png)
+
+Le port 443 a été ouvert dans le NSG Azure (règle `Allow-HTTPS`) :
+
+![NSG avec la règle Allow-HTTPS](captures/29-nsg-allow-https.png)
+
+Le certificat vient de **Let's Encrypt** (gratuit), obtenu avec certbot :
+```bash
+sudo apt install -y nginx certbot python3-certbot-nginx
+sudo certbot certonly --nginx -d truitteur.francecentral.cloudapp.azure.com
+```
+Let's Encrypt vérifie que nous contrôlons bien le nom en appelant le serveur sur le port 80. Le certificat est valable 90 jours et **renouvelé automatiquement** par certbot.
+
+#### Configuration
+`/etc/nginx/sites-available/truitteur`
+```nginx
+# HTTP : redirection vers HTTPS
+server {
+    listen 80;
+    server_name truitteur.francecentral.cloudapp.azure.com;
+    return 301 https://$host$request_uri;
+}
+
+# HTTPS : reverse proxy vers l'application
+server {
+    listen 443 ssl;
+    server_name truitteur.francecentral.cloudapp.azure.com;
+
+    ssl_certificate     /etc/letsencrypt/live/truitteur.francecentral.cloudapp.azure.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/truitteur.francecentral.cloudapp.azure.com/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+
+    add_header Strict-Transport-Security "max-age=31536000" always;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+| Élément | Rôle |
+|---------|------|
+| Bloc `listen 80` | Toute visite en HTTP est redirigée vers HTTPS (code 301) |
+| `ssl_certificate`, `ssl_certificate_key` | Le certificat et sa clé privée (la clé reste sur la VM) |
+| `options-ssl-nginx.conf` | Réglages TLS recommandés, fournis par certbot (versions et algorithmes sûrs) |
+| `Strict-Transport-Security` (HSTS) | Pendant 1 an, le navigateur n'utilisera plus que HTTPS pour ce site |
+| `proxy_pass` | Transmet les requêtes à l'application |
+| `proxy_set_header` | Transmet à l'application le nom du site et l'adresse IP réelle du visiteur |
+
+Nous avons aussi activé `server_tokens off;` dans `/etc/nginx/nginx.conf` (la ligne existait déjà, en commentaire) : nginx n'affiche plus son numéro de version, ce qui n'aide pas un attaquant à chercher des failles connues.
+```bash
+sudo sed -i 's/# server_tokens off;/server_tokens off;/' /etc/nginx/nginx.conf
+sudo ln -s /etc/nginx/sites-available/truitteur /etc/nginx/sites-enabled/truitteur
+sudo rm -f /etc/nginx/sites-enabled/default
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+#### Tests
+```
+poste$ curl -sI http://truitteur.francecentral.cloudapp.azure.com | head -2
+HTTP/1.1 301 Moved Permanently
+Server: nginx
+
+poste$ curl -sI https://truitteur.francecentral.cloudapp.azure.com | grep -iE 'HTTP/|server|strict'
+HTTP/1.1 502 Bad Gateway
+Server: nginx
+Strict-Transport-Security: max-age=31536000
+
+prod$ sudo certbot renew --dry-run 2>&1 | grep -i congratulations
+Congratulations, all simulated renewals succeeded:
+```
+Le **502** est normal tant que l'application n'est pas déployée : nginx fonctionne, mais rien ne répond encore sur le port 8080.
+
+Note obtenue sur SSL Labs (Qualys) :
+
+![Note A+ sur SSL Labs](captures/30-ssllabs-a-plus.png)
+
+Fichier : [`prod/nginx/truitteur`](prod/nginx/truitteur).
+
+### Étape 5 – Service systemd (serveur de production)
+
+**Ce que demande le sujet (bonus) :** une configuration systemd pour lancer l'application automatiquement au démarrage.
+
+`/etc/systemd/system/truitteur.service`
+```ini
+[Unit]
+Description=Truitteur (application Spring Boot)
+After=network-online.target postgresql.service
+Requires=postgresql.service
+
+[Service]
+User=truitteur
+Group=truitteur
+EnvironmentFile=/etc/truitteur/truitteur.env
+Environment=SERVER_ADDRESS=127.0.0.1
+Environment=SERVER_PORT=8080
+ExecStart=/usr/bin/java -jar /opt/truitteur/truitteur.jar
+Restart=on-failure
+RestartSec=5
+StateDirectory=truitteur
+WorkingDirectory=/var/lib/truitteur
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
+```
+| Ligne | Rôle |
+|-------|------|
+| `After=` / `Requires=postgresql.service` | L'application démarre après la base de données, dont elle a besoin |
+| `User=truitteur` | L'application ne tourne pas en root, mais avec un compte sans droits ni connexion possible |
+| `EnvironmentFile=` | Charge les identifiants de la base depuis le fichier protégé de l'étape 3 |
+| `SERVER_ADDRESS=127.0.0.1`, `SERVER_PORT=8080` | L'application n'écoute qu'en local : seul nginx peut la joindre |
+| `Restart=on-failure` | Si l'application plante, systemd la relance après 5 secondes |
+| `StateDirectory=truitteur` | systemd crée `/var/lib/truitteur`, le seul dossier où l'application peut écrire |
+| `NoNewPrivileges=true` | L'application ne peut jamais obtenir plus de droits (par exemple via `sudo`) |
+| `PrivateTmp=true` | Elle a son propre `/tmp`, séparé du reste du système |
+| `ProtectSystem=strict` | Tout le système de fichiers est en lecture seule pour elle |
+| `ProtectHome=true` | Elle ne voit pas les dossiers personnels (`/home`) |
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable truitteur
+```
+```
+prod$ systemctl is-enabled truitteur
+enabled
+```
+Le service démarrera dès que la pipeline aura livré le fichier `truitteur.jar`.
+
+Fichier : [`prod/systemd/truitteur.service`](prod/systemd/truitteur.service).
+
+### Étape 6 – Compte de déploiement (serveur de production)
+
+Jenkins, sur la VM CI/CD, doit pouvoir livrer la nouvelle version de l'application sur la prod. Nous avons créé pour cela un compte **`deploy`**, qui ne peut faire que deux choses : déposer le fichier `truitteur.jar` et redémarrer le service.
+
+```bash
+# Compte sans mot de passe
+sudo adduser --disabled-password --gecos "" deploy
+
+# deploy peut écrire le jar, l'application peut seulement le lire
+sudo chown deploy:truitteur /opt/truitteur
+sudo chmod 750 /opt/truitteur
+```
+
+**Accès SSH** : seule la clé de Jenkins est acceptée, et seulement depuis l'adresse IP de la VM CI/CD.
+
+`/home/deploy/.ssh/authorized_keys`
+```
+from="51.103.122.112",restrict ssh-ed25519 AAAA... jenkins-truitteur
+```
+- `from="51.103.122.112"` : même si elle était volée, la clé ne fonctionnerait pas depuis une autre machine ;
+- `restrict` : pas de redirection de ports, pas de terminal interactif.
+
+**Droits root** : une seule commande autorisée.
+
+`/etc/sudoers.d/deploy`
+```
+deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart truitteur
+```
+```bash
+sudo chmod 440 /etc/sudoers.d/deploy
+sudo visudo -cf /etc/sudoers.d/deploy
+```
+`visudo -cf` vérifie la syntaxe : une erreur dans un fichier sudoers peut bloquer `sudo` pour tout le monde.
+
+Enfin, `deploy` a été ajouté à `AllowUsers` dans la configuration SSH (étape 1).
+
+#### Tests
+```
+prod$ sudo -u deploy sudo -n -l | tail -2
+User deploy may run the following commands on truitteur-prod:
+   (root) NOPASSWD: /usr/bin/systemctl restart truitteur
+
+prod$ ls -ld /opt/truitteur
+drwxr-x--- 2 deploy truitteur 4096 26 nov.  12:42 /opt/truitteur
+```
+Pour que Jenkins soit sûr de parler au bon serveur, nous lui avons transmis l'empreinte de la clé SSH de la prod :
+```
+prod$ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+256 SHA256:GenGM375JJZ13LINT8veUnQ3VDjWJWo5yF/A9k5agzQ root@truitteur-prod (ED25519)
+```
+
+Organisation des droits sur la prod :
+
+| Compte | Peut se connecter en SSH | Droits |
+|--------|--------------------------|--------|
+| `lucien` | Oui, par clé | Administrateur (`sudo`) |
+| `deploy` | Oui, clé de Jenkins, depuis la CI/CD uniquement | Écrire dans `/opt/truitteur`, `systemctl restart truitteur` |
+| `truitteur` | Non | Lire le jar, écrire dans `/var/lib/truitteur` |
+
+Avec ce découpage, l'application ne peut pas modifier son propre code : même si elle était piratée, l'attaquant ne pourrait pas remplacer le fichier `truitteur.jar`.
+
+Fichiers : [`prod/deploy/authorized_keys`](prod/deploy/authorized_keys), [`prod/deploy/sudoers-deploy`](prod/deploy/sudoers-deploy), [`prod/setup-prod.sh`](prod/setup-prod.sh).
 
 ### Étape 1 et 2 (CI/CD) – SSH, fail2ban et pare-feu de `truitteur-cicd`
 
