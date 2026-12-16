@@ -553,6 +553,50 @@ Avec ce découpage, l'application ne peut pas modifier son propre code : même s
 
 Fichiers : [`prod/deploy/authorized_keys`](prod/deploy/authorized_keys), [`prod/deploy/sudoers-deploy`](prod/deploy/sudoers-deploy), [`prod/setup-prod.sh`](prod/setup-prod.sh).
 
+### Bonus – Ajouts de sécurité (serveur de production)
+
+Une fois le minimum demandé terminé, nous avons ajouté quelques protections supplémentaires.
+
+#### fail2ban : bloquer les attaques par force brute sur SSH
+Sur Internet, des robots essaient en permanence de se connecter en SSH à toutes les adresses. fail2ban surveille les connexions ratées et **bannit pendant 1 heure** une adresse IP qui échoue 5 fois.
+
+```bash
+sudo apt install -y fail2ban python3-systemd
+sudo nano /etc/fail2ban/jail.local
+```
+`/etc/fail2ban/jail.local`
+```ini
+[sshd]
+enabled = true
+backend = systemd
+maxretry = 5
+bantime = 1h
+```
+```bash
+sudo systemctl restart fail2ban
+```
+| Ligne | Rôle |
+|-------|------|
+| `[sshd]` / `enabled = true` | Active la surveillance du service SSH |
+| `backend = systemd` | Sur Debian 12, les connexions sont enregistrées dans le journal de systemd (et non plus dans `/var/log/auth.log`) |
+| `maxretry = 5` | Nombre d'échecs avant bannissement |
+| `bantime = 1h` | Durée du bannissement |
+
+```
+prod$ sudo fail2ban-client status sshd
+Status for the jail: sshd
+|- Filter
+|  |- Currently failed: 0
+|  |- Total failed:     0
+|  `- Journal matches:  _SYSTEMD_UNIT=sshd.service + _COMM=sshd
+`- Actions
+   |- Currently banned: 0
+   |- Total banned:     0
+   `- Banned IP list:
+```
+
+Fichier : [`prod/fail2ban/jail.local`](prod/fail2ban/jail.local).
+
 ### Étape 1 et 2 (CI/CD) – SSH, fail2ban et pare-feu de `truitteur-cicd`
 
 **Statut : SSH, fail2ban, mises à jour automatiques et iptables appliqués et testés sur `truitteur-cicd`.**
@@ -1106,8 +1150,7 @@ Pour que Jenkins puisse y déposer des fichiers, je lui enregistre le compte `je
 
 ## Améliorations possibles (bonus)
 
-Une fois le minimum demandé terminé, voici ce que nous pourrions ajouter :
-- **fail2ban** : bannir automatiquement les adresses IP qui enchaînent les échecs de connexion SSH ;
+Ajouts encore possibles :
 - **NSG** : n'autoriser le port 22 de la prod que depuis nos adresses IP et celle de la CI/CD ;
 - **Journalisation iptables** : garder une trace des paquets bloqués, et rejeter les paquets incohérents (`INVALID`) ;
 - **En-têtes de sécurité HTTP** dans nginx (`X-Frame-Options`, `X-Content-Type-Options`…) et blocage des pages techniques de Spring Boot (`/actuator`) ;
