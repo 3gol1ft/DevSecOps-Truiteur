@@ -38,7 +38,7 @@ _Schéma d'architecture à ajouter._
 
 | Dossier | Contenu |
 |---------|---------|
-| `prod/` | Fichiers de configuration du serveur de production (sshd, iptables, nginx, systemd…) |
+| `prod/` | Fichiers de configuration du serveur de production ; résumé complet dans [`prod/CONFIG-PROD.md`](prod/CONFIG-PROD.md) |
 | `cicd/` | Fichiers de configuration du serveur CI/CD (Jenkins, SonarQube, Nexus, nginx…) |
 | `pipeline/` | Jenkinsfile et scripts de déploiement |
 | `sec/` | Rapports d'analyse, liste et priorisation des failles |
