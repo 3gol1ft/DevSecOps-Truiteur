@@ -7,7 +7,7 @@ pipeline {
     environment {
         JAVA_HOME = '/usr/lib/jvm/java-17-openjdk-amd64'
         GIT_URL   = 'https://gitgud.totouiproject.ovh/cours_esiee/code'
-        BRANCH    = 'main'
+        BRANCH    = 'master'
         NEXUS     = 'http://127.0.0.1:8081/nexus/repository/maven-releases/truitteur'
         PROD      = 'deploy@truitteur.francecentral.cloudapp.azure.com'
         CLE       = '/var/lib/jenkins/.ssh/id_ed25519'
