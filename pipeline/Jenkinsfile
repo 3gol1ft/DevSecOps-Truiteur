@@ -1,0 +1,105 @@
+// Pipeline Truitteur : récupération du code, vérification dans Nexus,
+// compilation + analyse SonarQube + publication si nouvelle version, puis déploiement sur la prod.
+
+pipeline {
+    agent any
+
+    environment {
+        JAVA_HOME = '/usr/lib/jvm/java-17-openjdk-amd64'
+        GIT_URL   = 'https://gitgud.totouiproject.ovh/cours_esiee/code'
+        BRANCH    = 'main'
+        NEXUS     = 'http://127.0.0.1:8081/nexus/repository/maven-releases/truitteur'
+        PROD      = 'deploy@truitteur.francecentral.cloudapp.azure.com'
+        CLE       = '/var/lib/jenkins/.ssh/id_ed25519'
+    }
+
+    stages {
+
+        stage('Récupération du code') {
+            steps {
+                sh 'rm -rf src'
+                script {
+                    for (p in ['registry', 'gateway', 'authentication', 'post', 'angular-front']) {
+                        dir("src/${p}") {
+                            git url: "${GIT_URL}/${p}.git", branch: "${BRANCH}", credentialsId: 'gitgud'
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Services Java') {
+            steps {
+                script {
+                    for (s in ['registry', 'gateway', 'authentication', 'post']) {
+                        dir("src/${s}") {
+                            def version = sh(script: 'git rev-parse --short HEAD', returnStdout: true).trim()
+                            def url = "${NEXUS}/${s}/${version}/${s}-${version}.jar"
+                            withCredentials([usernamePassword(credentialsId: 'nexus-jenkins', usernameVariable: 'NX_USER', passwordVariable: 'NX_PASS')]) {
+                                def existe = sh(script: "curl -sf -u \"\$NX_USER:\$NX_PASS\" -o ${s}.jar ${url}", returnStatus: true) == 0
+                                if (existe) {
+                                    echo "${s} ${version} existe déjà dans Nexus : on le récupère"
+                                } else {
+                                    echo "${s} ${version} : nouvelle version, compilation"
+                                    sh 'mvn -q -DskipTests package'
+                                    withSonarQubeEnv('sonarqube') {
+                                        sh "mvn -q sonar:sonar -Dsonar.projectKey=truitteur-${s} -Dsonar.qualitygate.wait=true"
+                                    }
+                                    sh "cp target/*.jar ${s}.jar"
+                                    sh "curl -sf -u \"\$NX_USER:\$NX_PASS\" --upload-file ${s}.jar ${url}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Site Angular') {
+            steps {
+                dir('src/angular-front') {
+                    script {
+                        def version = sh(script: 'git rev-parse --short HEAD', returnStdout: true).trim()
+                        def url = "${NEXUS}/front/${version}/front-${version}.tar.gz"
+                        withCredentials([usernamePassword(credentialsId: 'nexus-jenkins', usernameVariable: 'NX_USER', passwordVariable: 'NX_PASS')]) {
+                            def existe = sh(script: "curl -sf -u \"\$NX_USER:\$NX_PASS\" -o front.tar.gz ${url}", returnStatus: true) == 0
+                            if (existe) {
+                                echo "Site ${version} existe déjà dans Nexus : on le récupère"
+                            } else {
+                                echo "Site ${version} : nouvelle version, compilation"
+                                writeFile file: 'src/environments/environment.prod.ts',
+                                          text: 'export const environment = {\n  production: true,\n  api_host: ""\n};\n'
+                                sh 'npm install'
+                                sh 'NODE_OPTIONS=--openssl-legacy-provider npx ng build --configuration production'
+                                sh 'tar -czf front.tar.gz -C dist/* .'
+                                sh "curl -sf -u \"\$NX_USER:\$NX_PASS\" --upload-file front.tar.gz ${url}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Déploiement sur la prod') {
+            steps {
+                sh '''
+                    for s in registry gateway authentication post; do
+                        scp -i $CLE src/$s/$s.jar $PROD:/opt/truitteur/$s.jar
+                    done
+                    scp -i $CLE src/angular-front/front.tar.gz $PROD:/tmp/front.tar.gz
+                    ssh -i $CLE $PROD 'rm -rf /var/www/truitteur/* && tar -xzf /tmp/front.tar.gz -C /var/www/truitteur && rm /tmp/front.tar.gz'
+                    for s in registry gateway authentication post; do
+                        ssh -i $CLE $PROD sudo systemctl restart truitteur@$s
+                    done
+                '''
+            }
+        }
+
+        stage('Vérification') {
+            steps {
+                sh 'sleep 60'
+                sh 'curl -sf -o /dev/null https://truitteur.francecentral.cloudapp.azure.com/ && echo "Le site répond"'
+            }
+        }
+    }
+}
