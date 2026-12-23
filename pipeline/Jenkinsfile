@@ -43,7 +43,7 @@ pipeline {
                                     echo "${s} ${version} : nouvelle version, compilation"
                                     sh 'mvn -q -DskipTests package'
                                     withSonarQubeEnv('sonarqube') {
-                                        sh "mvn -q sonar:sonar -Dsonar.projectKey=truitteur-${s} -Dsonar.qualitygate.wait=true"
+                                        sh "mvn -q org.sonarsource.scanner.maven:sonar-maven-plugin:sonar -Dsonar.projectKey=truitteur-${s} -Dsonar.qualitygate.wait=true"
                                     }
                                     sh "cp target/*.jar ${s}.jar"
                                     sh "curl -sf -u \"\$NX_USER:\$NX_PASS\" --upload-file ${s}.jar ${url}"
