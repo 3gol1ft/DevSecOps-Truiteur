@@ -1,18 +1,16 @@
-# /etc/systemd/system/truitteur.service
 [Unit]
-Description=Truitteur (application Spring Boot)
+Description=Truitteur - %i
 After=network-online.target postgresql.service
-Requires=postgresql.service
 
 [Service]
 User=truitteur
 Group=truitteur
-EnvironmentFile=/etc/truitteur/truitteur.env
+EnvironmentFile=-/etc/truitteur/%i.env
 Environment=SERVER_ADDRESS=127.0.0.1
-Environment=SERVER_PORT=8080
-ExecStart=/usr/bin/java -jar /opt/truitteur/truitteur.jar
+Environment=EUREKA_INSTANCE_IPADDRESS=127.0.0.1
+ExecStart=/usr/bin/java -Xmx384m -jar /opt/truitteur/%i.jar
 Restart=on-failure
-RestartSec=5
+RestartSec=10
 StateDirectory=truitteur
 WorkingDirectory=/var/lib/truitteur
 NoNewPrivileges=true

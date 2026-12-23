@@ -1,6 +1,6 @@
 # DevSecOps – Truitteur
 
-Projet de l'unité CYB_4201A (ESIEE Paris) : sécuriser toute la chaîne de développement de **Truitteur**, une application Java 17 / Spring Boot à exposer sur le web.
+Projet de l'unité CYB_4201A (ESIEE Paris) : sécuriser toute la chaîne de développement de **Truitteur**, une application à exposer sur le web : quatre microservices Java 17 / Spring Boot et un site Angular.
 
 Ce README sert de **journal de bord** : chaque étape réalisée y est décrite (ce qu'on a fait, pourquoi, les fichiers modifiés, les problèmes rencontrés). Il sert de base à la rédaction du rapport final (rendu prévu le 21/01, à confirmer).
 
@@ -27,8 +27,8 @@ Tout le monde doit comprendre l'ensemble du projet (QCM final et rapport commun)
 
 | VM | Rôle | Services |
 |----|------|----------|
-| `prod` | Production | SSH, iptables, JRE 17, PostgreSQL 15, nginx (reverse proxy), service systemd |
-| `cicd` | Intégration / livraison continue | SSH, iptables, Jenkins, SonarQube, Nexus 3, Maven, JDK 17, git, nginx (reverse proxy) |
+| `prod` | Production | SSH, iptables, JRE 17, PostgreSQL 15, nginx (site Angular + reverse proxy), 4 microservices lancés par systemd |
+| `cicd` | Intégration / livraison continue | SSH, iptables, Jenkins, SonarQube, Nexus 3, Maven, JDK 17, Node.js, git, nginx (reverse proxy) |
 
 Hébergement : Azure for Students (une VM par compte étudiant), Debian 12. Détails : voir l'étape 0.
 
@@ -52,14 +52,14 @@ _Schéma d'architecture à ajouter._
 |-------|--------|-------------|
 | SSH | Validé (prod et CI/CD) | Lucien · Ayoub |
 | Iptables | Validé (prod et CI/CD) | Lucien · Ayoub |
-| Prod | Prête (SSH, iptables, Java 17, PostgreSQL 15, nginx + HTTPS, service systemd, compte de déploiement) ; en attente du premier déploiement | Lucien |
-| Serveur CI/CD | En cours (SSH, pare-feu, Java, Jenkins, nginx/HTTPS, SonarQube et Nexus faits et reliés à Jenkins ; pipeline à écrire) | Ayoub |
-| Jenkins | En cours (installé et accessible en HTTPS ; plugin SonarQube, serveur SonarQube et accès Nexus configurés ; pipeline à écrire) | Ayoub |
+| Prod | Terminée, application en ligne | Lucien |
+| Serveur CI/CD | Terminé (SSH, pare-feu, Java, Node.js, Jenkins, nginx/HTTPS, SonarQube et Nexus reliés à Jenkins) | Ayoub |
+| Jenkins | Terminé (accessible en HTTPS, relié à SonarQube, Nexus, au GitLab du code et à la prod) | Ayoub |
 | Sonar | En cours (installé et accessible en HTTPS sous /sonar, mot de passe admin changé, jeton d'analyse créé et relié à Jenkins ; projet à créer) | Ayoub |
 | Nexus | En cours (installé et accessible en HTTPS sous /nexus, mot de passe admin changé, accès anonyme désactivé, compte Jenkins créé et relié à Jenkins ; mots de passe à revoir avant la prod) | Ayoub |
-| Pipeline | À faire | Ayoub |
+| Pipeline | Validé (premier passage complet réussi le 23/12) | Ayoub · Lucien |
 | Analyse | À faire | Steven / Lucas |
-| Déploiement | Compte `deploy` prêt sur la prod ; à brancher dans la pipeline | Ayoub · Lucien |
+| Déploiement | Validé (automatique, par la pipeline) | Ayoub · Lucien |
 
 Statuts possibles : À faire · Commencé · En cours · À faire vérifier · Validé · Terminé
 
@@ -298,6 +298,16 @@ Sources : [14], [15], [16], [27].
 
 **Ce que demande le sujet :** une JRE Java 17 et un serveur PostgreSQL 15.
 
+Truitteur est découpé en **quatre microservices** Spring Boot, plus un site **Angular** :
+
+| Service | Port (local) | Rôle | Base de données |
+|---------|--------------|------|-----------------|
+| `registry` | 8761 | Annuaire (Eureka) : chaque service s'y inscrit pour que les autres le trouvent | – |
+| `gateway` | 8080 | Porte d'entrée de l'API : envoie `/authentication/…` et `/post/…` au bon service | – |
+| `authentication` | 8085 | Comptes et connexion | `db_authentication` |
+| `post` | 8189 | Messages | `db_post` |
+| `angular-front` | – | Le site affiché dans le navigateur (fichiers statiques servis par nginx) | – |
+
 #### Installation
 ```bash
 sudo apt install -y openjdk-17-jre-headless postgresql-15
@@ -317,17 +327,23 @@ psql (PostgreSQL) 15.20 (Debian 15.20-0+deb12u1)
 # Compte système qui fera tourner l'application (aucune connexion possible)
 sudo useradd --system --home-dir /opt/truitteur --create-home --shell /usr/sbin/nologin truitteur
 
-# Base de données et son propriétaire, avec un mot de passe aléatoire
+# Un compte PostgreSQL avec un mot de passe aléatoire, propriétaire des deux bases
 DBPASS=$(openssl rand -base64 24)
 sudo -u postgres psql -c "CREATE ROLE truitteur LOGIN PASSWORD '$DBPASS';"
-sudo -u postgres psql -c "CREATE DATABASE truitteur OWNER truitteur;"
+sudo -u postgres psql -c "CREATE DATABASE db_authentication OWNER truitteur;"
+sudo -u postgres psql -c "CREATE DATABASE db_post OWNER truitteur;"
 
-# Le mot de passe est rangé dans un fichier lisible uniquement par root et l'application
+# Un fichier par service, lisible uniquement par root et l'application
 sudo install -d -m 750 -o root -g truitteur /etc/truitteur
-printf 'SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:5432/truitteur\nSPRING_DATASOURCE_USERNAME=truitteur\nSPRING_DATASOURCE_PASSWORD=%s\n' "$DBPASS" | sudo tee /etc/truitteur/truitteur.env > /dev/null
-sudo chown root:truitteur /etc/truitteur/truitteur.env && sudo chmod 640 /etc/truitteur/truitteur.env
+for db in authentication post; do
+  printf 'SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:5432/db_%s\nSPRING_DATASOURCE_USERNAME=truitteur\nSPRING_DATASOURCE_PASSWORD=%s\n' "$db" "$DBPASS" | sudo tee /etc/truitteur/$db.env > /dev/null
+done
+sudo sh -c 'chown root:truitteur /etc/truitteur/*.env && chmod 640 /etc/truitteur/*.env'
 unset DBPASS
 ```
+Les tables sont créées automatiquement par les services au premier démarrage (Liquibase).
+
+Le code source contient des identifiants écrits en dur (`postgres` / `postgres`). Sur la prod, ces valeurs sont **remplacées** par les variables `SPRING_DATASOURCE_*` des fichiers ci-dessus : Spring Boot donne la priorité aux variables d'environnement. Le problème reste présent dans le code et fait partie des failles à corriger (partie Sec).
 - L'application n'utilise pas le super-utilisateur `postgres`, mais un compte qui n'a accès qu'à sa propre base ;
 - Le mot de passe n'est jamais affiché ni écrit dans ce dépôt ;
 - PostgreSQL n'écoute que sur la machine elle-même (`127.0.0.1`), c'est le réglage par défaut de Debian : la base n'est pas joignable depuis Internet.
@@ -338,7 +354,11 @@ prod$ sudo ss -tlnp | grep 5432
 LISTEN 0  244  127.0.0.1:5432  0.0.0.0:*  users:(("postgres",pid=3233,fd=6))
 LISTEN 0  244      [::1]:5432     [::]:*  users:(("postgres",pid=3233,fd=5))
 
-prod$ sudo bash -c 'source /etc/truitteur/truitteur.env; PGPASSWORD=$SPRING_DATASOURCE_PASSWORD psql -h 127.0.0.1 -U truitteur -d truitteur -c "select current_user;"'
+prod$ sudo sh -c 'grep URL /etc/truitteur/*.env'
+/etc/truitteur/authentication.env:SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:5432/db_authentication
+/etc/truitteur/post.env:SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:5432/db_post
+
+prod$ sudo bash -c 'source /etc/truitteur/post.env; PGPASSWORD=$SPRING_DATASOURCE_PASSWORD psql -h 127.0.0.1 -U truitteur -d db_post -c "select current_user;"'
  current_user
 --------------
  truitteur
@@ -351,9 +371,15 @@ Sources : [19], [20].
 **Ce que demande le sujet :** un nginx configuré en reverse proxy pour exposer l'application.
 
 #### Le reverse proxy
-L'application Spring Boot écoute seulement sur la machine elle-même (`127.0.0.1:8080`). nginx reçoit les visiteurs sur les ports 80 et 443 et leur transmet les requêtes. L'application n'est donc jamais exposée directement sur Internet.
+nginx est le seul programme joignable depuis Internet (ports 80 et 443). Il a deux rôles :
+- il **sert le site Angular** (des fichiers HTML/JS déposés dans `/var/www/truitteur`) ;
+- il **transmet les appels à l'API** (`/authentication/…` et `/post/…`) à la gateway, qui n'écoute qu'en local (`127.0.0.1:8080`).
+
+Les microservices et PostgreSQL ne sont donc jamais exposés directement.
 ```
-Internet ──► NSG Azure ──► iptables ──► nginx (80/443) ──► Spring Boot (127.0.0.1:8080) ──► PostgreSQL (127.0.0.1:5432)
+Internet ──► NSG Azure ──► iptables ──► nginx (80/443) ─┬─► site Angular (/var/www/truitteur)
+                                                        └─► gateway (127.0.0.1:8080) ──► authentication / post ──► PostgreSQL (127.0.0.1:5432)
+                                                                 └── annuaire registry (127.0.0.1:8761) ──┘
 ```
 
 #### HTTPS
@@ -382,7 +408,7 @@ server {
     return 301 https://$host$request_uri;
 }
 
-# HTTPS : reverse proxy vers l'application
+# HTTPS : site Angular + API vers la gateway
 server {
     listen 443 ssl;
     server_name truitteur.francecentral.cloudapp.azure.com;
@@ -393,12 +419,21 @@ server {
 
     add_header Strict-Transport-Security "max-age=31536000" always;
 
+    root /var/www/truitteur;
+    index index.html;
+
     location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    location /authentication/ {
         proxy_pass http://127.0.0.1:8080;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        include proxy_params;
+    }
+
+    location /post/ {
+        proxy_pass http://127.0.0.1:8080;
+        include proxy_params;
     }
 }
 ```
@@ -408,8 +443,9 @@ server {
 | `ssl_certificate`, `ssl_certificate_key` | Le certificat et sa clé privée (la clé reste sur la VM) |
 | `options-ssl-nginx.conf` | Réglages TLS recommandés, fournis par certbot (versions et algorithmes sûrs) |
 | `Strict-Transport-Security` (HSTS) | Pendant 1 an, le navigateur n'utilisera plus que HTTPS pour ce site |
-| `proxy_pass` | Transmet les requêtes à l'application |
-| `proxy_set_header` | Transmet à l'application le nom du site et l'adresse IP réelle du visiteur |
+| `root`, `try_files` | Sert les fichiers du site Angular ; une adresse inconnue renvoie `index.html` (c'est Angular qui gère ses pages) |
+| `location /authentication/`, `/post/` | Seuls ces deux chemins sont transmis à la gateway (`proxy_pass`) |
+| `include proxy_params` | Fichier fourni par Debian : transmet à l'application le nom du site et l'adresse IP réelle du visiteur |
 
 Nous avons aussi activé `server_tokens off;` dans `/etc/nginx/nginx.conf` (la ligne existait déjà, en commentaire) : nginx n'affiche plus son numéro de version, ce qui n'aide pas un attaquant à chercher des failles connues.
 ```bash
@@ -433,7 +469,7 @@ Strict-Transport-Security: max-age=31536000
 prod$ sudo certbot renew --dry-run 2>&1 | grep -i congratulations
 Congratulations, all simulated renewals succeeded:
 ```
-Le **502** est normal tant que l'application n'est pas déployée : nginx fonctionne, mais rien ne répond encore sur le port 8080.
+Le **502** était normal à ce moment-là : nginx fonctionnait, mais l'application n'était pas encore déployée (voir la pipeline, étape 8).
 
 Note obtenue sur SSL Labs (Qualys) :
 
@@ -447,22 +483,23 @@ Sources : [21], [22], [23].
 
 **Ce que demande le sujet (bonus) :** une configuration systemd pour lancer l'application automatiquement au démarrage.
 
-`/etc/systemd/system/truitteur.service`
+Un seul fichier sert aux quatre microservices : c'est un **modèle** (le `@` dans le nom). Dans `truitteur@post`, systemd remplace `%i` par `post`.
+
+`/etc/systemd/system/truitteur@.service`
 ```ini
 [Unit]
-Description=Truitteur (application Spring Boot)
+Description=Truitteur - %i
 After=network-online.target postgresql.service
-Requires=postgresql.service
 
 [Service]
 User=truitteur
 Group=truitteur
-EnvironmentFile=/etc/truitteur/truitteur.env
+EnvironmentFile=-/etc/truitteur/%i.env
 Environment=SERVER_ADDRESS=127.0.0.1
-Environment=SERVER_PORT=8080
-ExecStart=/usr/bin/java -jar /opt/truitteur/truitteur.jar
+Environment=EUREKA_INSTANCE_IPADDRESS=127.0.0.1
+ExecStart=/usr/bin/java -Xmx384m -jar /opt/truitteur/%i.jar
 Restart=on-failure
-RestartSec=5
+RestartSec=10
 StateDirectory=truitteur
 WorkingDirectory=/var/lib/truitteur
 NoNewPrivileges=true
@@ -475,11 +512,13 @@ WantedBy=multi-user.target
 ```
 | Ligne | Rôle |
 |-------|------|
-| `After=` / `Requires=postgresql.service` | L'application démarre après la base de données, dont elle a besoin |
-| `User=truitteur` | L'application ne tourne pas en root, mais avec un compte sans droits ni connexion possible |
-| `EnvironmentFile=` | Charge les identifiants de la base depuis le fichier protégé de l'étape 3 |
-| `SERVER_ADDRESS=127.0.0.1`, `SERVER_PORT=8080` | L'application n'écoute qu'en local : seul nginx peut la joindre |
-| `Restart=on-failure` | Si l'application plante, systemd la relance après 5 secondes |
+| `After=postgresql.service` | Les services démarrent après la base de données |
+| `User=truitteur` | Les services ne tournent pas en root, mais avec un compte sans droits ni connexion possible |
+| `EnvironmentFile=-/etc/truitteur/%i.env` | Charge les identifiants de la base (étape 3). Le `-` veut dire « s'il existe » : `registry` et `gateway` n'ont pas de base |
+| `SERVER_ADDRESS=127.0.0.1` | Chaque service n'écoute qu'en local : seul nginx (et les autres services) peuvent le joindre |
+| `EUREKA_INSTANCE_IPADDRESS=127.0.0.1` | Les services s'inscrivent dans l'annuaire avec l'adresse locale, sur laquelle ils écoutent |
+| `-Xmx384m` | Limite la mémoire de chaque service : les 4 tiennent dans les 8 Go de la VM avec PostgreSQL |
+| `Restart=on-failure` | Si un service plante, systemd le relance après 10 secondes (par exemple si l'annuaire n'est pas encore prêt) |
 | `StateDirectory=truitteur` | systemd crée `/var/lib/truitteur`, le seul dossier où l'application peut écrire |
 | `NoNewPrivileges=true` | L'application ne peut jamais obtenir plus de droits (par exemple via `sudo`) |
 | `PrivateTmp=true` | Elle a son propre `/tmp`, séparé du reste du système |
@@ -488,29 +527,48 @@ WantedBy=multi-user.target
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable truitteur
+sudo systemctl enable truitteur@registry truitteur@gateway truitteur@authentication truitteur@post
 ```
+Les services démarrent dès que la pipeline a livré les fichiers `.jar`. Une fois déployés :
 ```
-prod$ systemctl is-enabled truitteur
-enabled
-```
-Le service démarrera dès que la pipeline aura livré le fichier `truitteur.jar`.
+prod$ systemctl is-active truitteur@registry truitteur@gateway truitteur@authentication truitteur@post
+active
+active
+active
+active
 
-Fichier : [`prod/systemd/truitteur.service`](prod/systemd/truitteur.service).
+prod$ sudo ss -tlnp | grep java
+LISTEN 0  100   [::ffff:127.0.0.1]:8761  *:*  users:(("java",pid=1516,fd=9))
+LISTEN 0  100   [::ffff:127.0.0.1]:8189  *:*  users:(("java",pid=1553,fd=20))
+LISTEN 0  100   [::ffff:127.0.0.1]:8085  *:*  users:(("java",pid=1541,fd=20))
+LISTEN 0  4096  [::ffff:127.0.0.1]:8080  *:*  users:(("java",pid=1529,fd=21))
+
+prod$ curl -s http://127.0.0.1:8761/eureka/apps | grep '<name>' | grep -v MyOwn
+    <name>GATEWAY</name>
+    <name>AUTHENTICATION</name>
+    <name>POST</name>
+```
+Les 4 services écoutent uniquement en local, et les 3 services clients sont bien inscrits dans l'annuaire.
+
+Fichier : [`prod/systemd/truitteur@.service`](prod/systemd/truitteur@.service).
 
 Source : [24].
 
 ### Étape 6 – Compte de déploiement (serveur de production)
 
-Jenkins, sur la VM CI/CD, doit pouvoir livrer la nouvelle version de l'application sur la prod. Nous avons créé pour cela un compte **`deploy`**, qui ne peut faire que deux choses : déposer le fichier `truitteur.jar` et redémarrer le service.
+Jenkins, sur la VM CI/CD, doit pouvoir livrer la nouvelle version de l'application sur la prod. Nous avons créé pour cela un compte **`deploy`**, qui ne peut faire que deux choses : déposer les fichiers de l'application (les `.jar` et le site Angular) et redémarrer les services.
 
 ```bash
 # Compte sans mot de passe
 sudo adduser --disabled-password --gecos "" deploy
 
-# deploy peut écrire le jar, l'application peut seulement le lire
+# deploy peut écrire les jar, l'application peut seulement les lire
 sudo chown deploy:truitteur /opt/truitteur
 sudo chmod 750 /opt/truitteur
+
+# deploy dépose le site Angular, nginx le lit
+sudo mkdir /var/www/truitteur
+sudo chown deploy:deploy /var/www/truitteur
 ```
 
 **Accès SSH** : seule la clé de Jenkins est acceptée, et seulement depuis l'adresse IP de la VM CI/CD.
@@ -522,11 +580,11 @@ from="51.103.122.112",restrict ssh-ed25519 AAAA... jenkins-truitteur
 - `from="51.103.122.112"` : même si elle était volée, la clé ne fonctionnerait pas depuis une autre machine ;
 - `restrict` : pas de redirection de ports, pas de terminal interactif.
 
-**Droits root** : une seule commande autorisée.
+**Droits root** : seulement le redémarrage des 4 services.
 
 `/etc/sudoers.d/deploy`
 ```
-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart truitteur
+deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart truitteur@registry, /usr/bin/systemctl restart truitteur@gateway, /usr/bin/systemctl restart truitteur@authentication, /usr/bin/systemctl restart truitteur@post
 ```
 ```bash
 sudo chmod 440 /etc/sudoers.d/deploy
@@ -538,12 +596,14 @@ Enfin, `deploy` a été ajouté à `AllowUsers` dans la configuration SSH (étap
 
 #### Tests
 ```
-prod$ sudo -u deploy sudo -n -l | tail -2
+prod$ sudo -u deploy sudo -n -l | tail -3
 User deploy may run the following commands on truitteur-prod:
-   (root) NOPASSWD: /usr/bin/systemctl restart truitteur
+    (root) NOPASSWD: /usr/bin/systemctl restart truitteur@registry, /usr/bin/systemctl restart truitteur@gateway,
+        /usr/bin/systemctl restart truitteur@authentication, /usr/bin/systemctl restart truitteur@post
 
-prod$ ls -ld /opt/truitteur
+prod$ ls -ld /opt/truitteur /var/www/truitteur
 drwxr-x--- 2 deploy truitteur 4096 26 nov.  12:42 /opt/truitteur
+drwxr-xr-x 2 deploy deploy    4096 23 déc.  19:44 /var/www/truitteur
 ```
 Pour que Jenkins soit sûr de parler au bon serveur, nous lui avons transmis l'empreinte de la clé SSH de la prod :
 ```
@@ -556,10 +616,10 @@ Organisation des droits sur la prod :
 | Compte | Peut se connecter en SSH | Droits |
 |--------|--------------------------|--------|
 | `lucien` | Oui, par clé | Administrateur (`sudo`) |
-| `deploy` | Oui, clé de Jenkins, depuis la CI/CD uniquement | Écrire dans `/opt/truitteur`, `systemctl restart truitteur` |
-| `truitteur` | Non | Lire le jar, écrire dans `/var/lib/truitteur` |
+| `deploy` | Oui, clé de Jenkins, depuis la CI/CD uniquement | Écrire dans `/opt/truitteur` et `/var/www/truitteur`, redémarrer les 4 services |
+| `truitteur` | Non | Lire les jar, écrire dans `/var/lib/truitteur` |
 
-Avec ce découpage, l'application ne peut pas modifier son propre code : même si elle était piratée, l'attaquant ne pourrait pas remplacer le fichier `truitteur.jar`.
+Avec ce découpage, l'application ne peut pas modifier son propre code : même si un service était piraté, l'attaquant ne pourrait pas remplacer les fichiers `.jar` ni le site.
 
 Fichiers : [`prod/deploy/authorized_keys`](prod/deploy/authorized_keys), [`prod/deploy/sudoers-deploy`](prod/deploy/sudoers-deploy), [`prod/setup-prod.sh`](prod/setup-prod.sh).
 
@@ -1181,6 +1241,50 @@ Pour que Jenkins puisse y déposer des fichiers, je lui enregistre le compte `je
 #### Ce qu'il me reste à faire
 - Écrire le `Jenkinsfile` dans `pipeline/`, tester la chaîne complète (compilation, analyse, dépôt).
 - Revoir les mots de passe et le jeton avant la mise en production.
+
+### Étape 8 – La pipeline Jenkins (déploiement automatique)
+
+**Ce que demande le sujet :** récupérer le code, vérifier si la version existe déjà dans Nexus ; si oui, la déployer depuis Nexus ; sinon, la compiler, l'analyser avec SonarQube (et s'arrêter si l'analyse échoue), la publier dans Nexus, puis déployer et vérifier que l'application fonctionne.
+
+#### Préparation de la CI/CD
+```bash
+# Node.js pour compiler le site Angular
+sudo apt install -y nodejs npm
+
+# Empreinte de la prod, pour que Jenkins soit sûr de parler au bon serveur
+echo 'truitteur.francecentral.cloudapp.azure.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJZUnZHtvToUVD7CG+tnXZAwRcwSqT/1zCY6g61qSQQj' | sudo tee -a /var/lib/jenkins/.ssh/known_hosts
+```
+Dans Jenkins, un troisième identifiant a été ajouté à côté de `sonar-token` et `nexus-jenkins` : **`gitgud`** (*Username with password*), le compte qui donne accès au code source sur le GitLab du professeur.
+
+#### La tâche Jenkins
+*Nouveau Item → Pipeline*, nommée `truitteur`, avec **Pipeline script from SCM** : Jenkins lit le fichier [`pipeline/Jenkinsfile`](pipeline/Jenkinsfile) directement dans ce dépôt GitHub (branche `main`). Modifier la pipeline revient donc à modifier ce fichier.
+
+#### Les étapes de la pipeline
+
+| Étape | Ce qu'elle fait |
+|-------|-----------------|
+| Récupération du code | Télécharge les 5 projets (`registry`, `gateway`, `authentication`, `post`, `angular-front`) depuis le GitLab, branche `master` |
+| Services Java | Pour chaque service : la **version** est le numéro du dernier commit (`git rev-parse --short HEAD`). Si `service-version.jar` existe déjà dans Nexus, il est téléchargé. Sinon : compilation (`mvn package`), **analyse SonarQube** avec attente de la *Quality Gate* (la pipeline s'arrête si elle échoue), puis envoi du `.jar` dans Nexus |
+| Site Angular | Même principe : si la version existe dans Nexus, elle est téléchargée ; sinon le site est compilé (`ng build`) et envoyé dans Nexus |
+| Déploiement sur la prod | Avec le compte `deploy` (étape 6) : copie des 4 `.jar` dans `/opt/truitteur`, du site dans `/var/www/truitteur`, puis redémarrage des 4 services |
+| Vérification | Attend 1 minute puis vérifie que le site répond en HTTPS |
+
+Quelques choix :
+- **Rien n'est compilé deux fois** : si personne n'a modifié un service, la pipeline réutilise le `.jar` déjà validé et rangé dans Nexus ;
+- **Aucun secret dans le Jenkinsfile** : les mots de passe et le jeton restent dans les *credentials* de Jenkins (`withCredentials`, `withSonarQubeEnv`), qui les masquent dans les journaux (`****`) ;
+- **Java 17** : Jenkins tourne avec Java 21 (étape 4 CI/CD), mais la pipeline force `JAVA_HOME` sur Java 17, la version demandée par le projet ;
+- **Adresse de l'API** : le fichier `environment.prod.ts` du site ne contenait pas l'adresse de l'API (`api_host`). La pipeline la fixe à `""` : le site appelle alors `/authentication/…` et `/post/…` sur le même nom de domaine, et nginx les transmet à la gateway (étape 4).
+
+#### Problèmes rencontrés
+- Les projets du GitLab sont sur la branche **`master`**, pas `main` : corrigé dans le Jenkinsfile ;
+- `mvn sonar:sonar` : `No plugin found for prefix 'sonar'`. Les projets ne déclarent pas le plugin SonarQube, Maven ne savait donc pas à quoi correspond `sonar`. Corrigé en écrivant son nom complet : `org.sonarsource.scanner.maven:sonar-maven-plugin:sonar`.
+
+#### Test de bout en bout
+Le build **#2** passe toutes les étapes (`Finished: SUCCESS`). Sur le site, on peut créer un compte, se connecter et publier un message :
+
+![Truitteur en ligne](captures/129-truitteur-application-en-ligne.png)
+
+Le message a fait tout le trajet : navigateur → nginx (HTTPS) → gateway → service `post` → PostgreSQL.
 
 ## Améliorations possibles (bonus)
 

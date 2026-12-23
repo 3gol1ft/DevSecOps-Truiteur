@@ -99,21 +99,29 @@ sudo -u postgres psql
 ```
 ```sql
 CREATE USER truitteur WITH PASSWORD '********';
-CREATE DATABASE truitteur OWNER truitteur;
+CREATE DATABASE db_authentication OWNER truitteur;
+CREATE DATABASE db_post OWNER truitteur;
 \q
 ```
 ```bash
 sudo mkdir /etc/truitteur
-sudo nano /etc/truitteur/truitteur.env
+sudo nano /etc/truitteur/authentication.env
 ```
 ```
-SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:5432/truitteur
+SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:5432/db_authentication
 SPRING_DATASOURCE_USERNAME=truitteur
 SPRING_DATASOURCE_PASSWORD=********
 ```
 ```bash
-sudo chown root:truitteur /etc/truitteur/truitteur.env
-sudo chmod 640 /etc/truitteur/truitteur.env
+sudo nano /etc/truitteur/post.env
+```
+```
+SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:5432/db_post
+SPRING_DATASOURCE_USERNAME=truitteur
+SPRING_DATASOURCE_PASSWORD=********
+```
+```bash
+sudo sh -c 'chown root:truitteur /etc/truitteur/*.env && chmod 640 /etc/truitteur/*.env'
 ```
 
 ## 7. nginx et HTTPS
@@ -139,12 +147,21 @@ server {
 
     add_header Strict-Transport-Security "max-age=31536000" always;
 
+    root /var/www/truitteur;
+    index index.html;
+
     location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    location /authentication/ {
         proxy_pass http://127.0.0.1:8080;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        include proxy_params;
+    }
+
+    location /post/ {
+        proxy_pass http://127.0.0.1:8080;
+        include proxy_params;
     }
 }
 ```
@@ -155,25 +172,24 @@ sudo nginx -t
 sudo systemctl reload nginx
 ```
 
-## 8. Service systemd
+## 8. Services systemd
 ```bash
-sudo nano /etc/systemd/system/truitteur.service
+sudo nano /etc/systemd/system/truitteur@.service
 ```
 ```ini
 [Unit]
-Description=Truitteur (application Spring Boot)
+Description=Truitteur - %i
 After=network-online.target postgresql.service
-Requires=postgresql.service
 
 [Service]
 User=truitteur
 Group=truitteur
-EnvironmentFile=/etc/truitteur/truitteur.env
+EnvironmentFile=-/etc/truitteur/%i.env
 Environment=SERVER_ADDRESS=127.0.0.1
-Environment=SERVER_PORT=8080
-ExecStart=/usr/bin/java -jar /opt/truitteur/truitteur.jar
+Environment=EUREKA_INSTANCE_IPADDRESS=127.0.0.1
+ExecStart=/usr/bin/java -Xmx384m -jar /opt/truitteur/%i.jar
 Restart=on-failure
-RestartSec=5
+RestartSec=10
 StateDirectory=truitteur
 WorkingDirectory=/var/lib/truitteur
 NoNewPrivileges=true
@@ -186,7 +202,7 @@ WantedBy=multi-user.target
 ```
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable truitteur
+sudo systemctl enable truitteur@registry truitteur@gateway truitteur@authentication truitteur@post
 ```
 
 ## 9. Compte de déploiement (Jenkins)
@@ -194,6 +210,8 @@ sudo systemctl enable truitteur
 sudo useradd -m -s /bin/bash deploy
 sudo chown deploy:truitteur /opt/truitteur
 sudo chmod 750 /opt/truitteur
+sudo mkdir /var/www/truitteur
+sudo chown deploy:deploy /var/www/truitteur
 sudo mkdir /home/deploy/.ssh
 sudo nano /home/deploy/.ssh/authorized_keys
 ```
@@ -207,7 +225,7 @@ sudo chmod 600 /home/deploy/.ssh/authorized_keys
 sudo visudo -f /etc/sudoers.d/deploy
 ```
 ```
-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart truitteur
+deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart truitteur@registry, /usr/bin/systemctl restart truitteur@gateway, /usr/bin/systemctl restart truitteur@authentication, /usr/bin/systemctl restart truitteur@post
 ```
 
 ## 10. Pare-feu Azure (NSG)

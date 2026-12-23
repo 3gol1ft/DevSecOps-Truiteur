@@ -1,5 +1,3 @@
-# /etc/nginx/sites-available/truitteur (lien dans /etc/nginx/sites-enabled/)
-
 # HTTP : redirection vers HTTPS
 server {
     listen 80;
@@ -7,7 +5,7 @@ server {
     return 301 https://$host$request_uri;
 }
 
-# HTTPS : reverse proxy vers l'application
+# HTTPS : site Angular + API vers la gateway
 server {
     listen 443 ssl;
     server_name truitteur.francecentral.cloudapp.azure.com;
@@ -18,11 +16,20 @@ server {
 
     add_header Strict-Transport-Security "max-age=31536000" always;
 
+    root /var/www/truitteur;
+    index index.html;
+
     location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    location /authentication/ {
         proxy_pass http://127.0.0.1:8080;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        include proxy_params;
+    }
+
+    location /post/ {
+        proxy_pass http://127.0.0.1:8080;
+        include proxy_params;
     }
 }
